@@ -378,6 +378,9 @@ const fmtDT=d=>new Date(d).toLocaleString('de-DE',{weekday:'short',day:'2-digit'
 const toLocalInput=d=>{const x=new Date(d);x.setMinutes(x.getMinutes()-x.getTimezoneOffset());return x.toISOString().slice(0,16)};
 const opts=(o,sel)=>Object.entries(o).map(([k,v])=>`<option value="${k}" ${k===sel?'selected':''}>${v}</option>`).join('');
 let sb=null, me=null, recovery=false, seq=0, loginMsg='', curView='';
+// v37: aktueller Club (Phase 1: der erste, den man sieht). Ohne Migration 031 null → Abfragen wie bisher ohne club_id
+let club=null;
+const byClub=q=>club?q.eq('club_id',club):q, inClub=o=>club?{...o,club_id:club}:o, clubPath=p=>club?`${club}/${p}`:p;
 let db={users:[],roles:[],types:[],events:[],parts:{},posts:[],reads:[],
         groups:[],members:[],targets:[],polls:{},proles:[],pollOpts:[],results:{},myVotes:[],reactions:[],media:[],ideas:[],invites:[],resv:[],inbox:null};
 const IST={neu:'🆕 Neu',geplant:'📌 Geplant',umgesetzt:'✅ Umgesetzt',abgelehnt:'🚫 Abgelehnt'};
@@ -451,7 +454,7 @@ function invitedIds(evId){
   for(const i of inv.filter(x=>x.exclude))ids.delete(i.user_id);   // ausgenommen schlägt Gruppe
   return [...ids].filter(id=>userById(id));   // nur freigegebene Personen
 }
-const isAdminArea=()=>['users.approve','users.manage','groups.manage','log.view','backup.export','backup.import',...SET_PERMS].some(can);
+const isAdminArea=()=>['users.approve','users.manage','groups.manage','log.view',...SET_PERMS].some(can);   // Backup: nur Betreiber (v37)
 const canEditPost=p=>can('users.manage')||(p.created_by===me.id&&can('posts.create'));
 const isRead=id=>db.reads.some(r=>r.post_id===id&&r.user_id===me.id);
 const unread=()=>feat('board')?db.posts.filter(p=>!isRead(p.id)).length:0;
@@ -501,7 +504,7 @@ async function useManifest(){
   try{const r=await fetch(u); if(r.ok&&(await r.json())?.name)l.href=u}catch(e){}
 }
 async function loadBrand(){
-  const [{data},v]=await Promise.all([sb.from('app_settings').select('*').maybeSingle(),sb.rpc('db_version')]);
+  const [{data},v]=await Promise.all([byClub(sb.from('app_settings').select('*')).maybeSingle(),sb.rpc('db_version')]);
   if(data)brand={...data,dbv:v.data};
   applyBrand();
 }
@@ -583,29 +586,30 @@ document.addEventListener('visibilitychange',async()=>{
 async function loadAll(){
   const [u,r,t,e,p,po,rd,md,id,gr,gm,ei,pr,rr,ib]=await Promise.all([
     sb.from('profiles').select('*').order('name'),   // * statt Spaltenliste: läuft auch ohne Migration 016
-    sb.from('roles').select('*').order('name'),
-    sb.from('event_types').select('*').order('name'),
-    sb.from('events').select('*').order('date').order('time'),
+    byClub(sb.from('roles').select('*')).order('name'),
+    byClub(sb.from('event_types').select('*')).order('name'),
+    byClub(sb.from('events').select('*')).order('date').order('time'),
     sb.from('parts').select('*'),
-    sb.from('posts').select('*').order('created_at',{ascending:false}),
+    byClub(sb.from('posts').select('*')).order('created_at',{ascending:false}),
     sb.from('post_reads').select('post_id,user_id'),
     sb.from('media').select('*').order('pos'),
-    sb.rpc('ideas_list'),
-    sb.from('groups').select('*').order('name'),
+    sb.rpc('ideas_list',club?{c:club}:undefined),
+    byClub(sb.from('groups').select('*')).order('name'),
     sb.from('group_members').select('*'),
     sb.from('event_invites').select('*'),
     sb.from('profile_roles').select('*'),
     sb.from('ride_reservations').select('*'),
     inboxQ()]);
   const err=u.error||r.error||t.error||e.error||p.error||po.error||rd.error||md.error||pr.error; if(err)throw err;
-  db.proles=pr.data;
+  db.roles=r.data;
+  db.proles=pr.data.filter(x=>roleById(x.role_id));   // nur Rollen dieses Clubs
   db.resv=rr.error?[]:rr.data;   // ohne Migration 021: keine Reservierungen
   db.inbox=ib.error?null:ib.data;   // ohne Migration 023: keine Glocke
   db.posts=po.data; db.reads=rd.data; db.media=md.data;
   db.ideas=id.error?[]:id.data;   // fehlt die Migration, bleibt der Reiter einfach leer
   db.groups=gr.error?[]:gr.data; db.members=gm.error?[]:gm.data;
   db.invites=ei.error||!feat('invites')?[]:ei.data;   // ohne Migration 014 oder abgeschaltet: keine Anfragen
-  db.users=u.data.filter(x=>x.is_owner||rolesOf(x.id).length).map(withNick).sort((a,b)=>a.name.localeCompare(b.name,'de'));
+  db.users=u.data.filter(x=>(!club&&x.is_owner)||rolesOf(x.id).length).map(withNick).sort((a,b)=>a.name.localeCompare(b.name,'de'));
   db.roles=r.data; db.types=t.data;
   db.events=e.data.map(x=>({...x,time:x.time?x.time.slice(0,5):'',end_time:x.end_time?x.end_time.slice(0,5):'',meet_time:x.meet_time?x.meet_time.slice(0,5):'',meet_place:x.meet_place||'',desc:x.descr||'',location:x.location||''}));
   db.parts={};
@@ -649,6 +653,11 @@ async function render(){
       await sb.auth.signOut();return viewLogin();
     }
     me={...withNick(p),roles:pr.map(x=>x.role_id)};
+    // Club wählen: Phase 1 = erster sichtbarer Club (Club-Wechsler kommt in Phase 2); Einstellungen dieses Clubs laden
+    const cl=await sb.from('clubs').select('id').order('created_at');
+    if(t!==seq)return;
+    const c=cl.error?null:cl.data[0]?.id||null;
+    if(c!==club||(c&&brand.club_id!==c)){club=c;await loadBrand()}
     const mfa=await checkMfa();
     await checkDb();
     // Rolle verlangt MFA, es ist aber noch keiner eingerichtet -> ohne Einrichtung geht nichts
@@ -689,7 +698,7 @@ async function logout(){loginMsg='';hint.innerHTML='';
 // ---------- Zwei-Faktor-Anmeldung ----------
 // Supabase prüft den Code; die DB-Regeln sehen die erreichte Stufe im Token (aal1 / aal2).
 const factors=async()=>((await sb.auth.mfa.listFactors()).data?.totp||[]).filter(f=>f.status==='verified');
-const NEED_DB=36;   // bei jeder neuen Migration hier UND in der Migration hochzählen
+const NEED_DB=37;   // bei jeder neuen Migration hier UND in der Migration hochzählen
 let dbState={v:null,ok:true,missing:[]};
 async function checkDb(){
   // db_check() legt pruefen.sql an und nennt jede fehlende Datei einzeln – genauer als die Versionsnummer,
@@ -1162,7 +1171,7 @@ function viewEdit(id){
     if(v.meet_time||e.meet_time)row.meet_time=v.meet_time||null;
     if(v.end_date||e.end_date)row.end_date=v.end_date>v.date?v.end_date:null;   // gleicher Tag = eintägig
     if(e.id)row.archived_at=f.elements.arch.checked?(e.archived_at||new Date().toISOString()):null;
-    const q=e.id?sb.from('events').update(row).eq('id',e.id):sb.from('events').insert(row);  // created_by setzt die DB
+    const q=e.id?sb.from('events').update(row).eq('id',e.id):sb.from('events').insert(inClub(row));  // created_by setzt die DB
     const {data,error}=await q.select().single();
     if(error)return showErr(error.message);
     // Anfragen nur ändern, wo sich etwas geändert hat – sonst schreibt jedes Speichern Löschungen ins Log
@@ -1414,7 +1423,7 @@ async function savePost(p,oldPoll,oldOpts,f,kind,pics){
     }
     const row={title:el.title.value.trim(),body:el.body.value.trim()||null,audience};
     const {data,error}=p.id?await sb.from('posts').update(row).eq('id',p.id).select().single()
-                           :await sb.from('posts').insert(row).select().single();
+                           :await sb.from('posts').insert(inClub(row)).select().single();
     if(error)return showErr(error.message);
     const id=data.id;
 
@@ -1551,7 +1560,7 @@ function ideaDialog(i,asManager){
         return error?.message;
       }
       const row={title:fd.get('title').trim(),body:fd.get('body').trim()||null,anon:!fd.has('named')};
-      const {error}=neu?await sb.from('ideas').insert(row):await sb.from('ideas').update(row).eq('id',i.id);
+      const {error}=neu?await sb.from('ideas').insert(inClub(row)):await sb.from('ideas').update(row).eq('id',i.id);
       return error?.message;
     });
 }
@@ -1610,14 +1619,14 @@ function roleDialog(r){
     ${me.is_owner?'':'<p class="muted small">Ausgegraut: Rechte, die du selbst nicht hast – die kann nur jemand vergeben, der sie hat.</p>'}
     ${r?.perms.filter(k=>!permOn(k)).map(k=>`<input type="hidden" name="perm" value="${esc(k)}">`).join('')||''}`,
     async fd=>{const row={name:fd.get('name').trim(),perms:fd.getAll('perm'),mfa_required:fd.has('mfa'),approvable:fd.has('appr')};
-      const {error}=r?await sb.from('roles').update(row).eq('id',r.id):await sb.from('roles').insert(row);return error?.message});
+      const {error}=r?await sb.from('roles').update(row).eq('id',r.id):await sb.from('roles').insert(inClub(row));return error?.message});
 }
 function typeDialog(t){
   openDialog(`<h3>${t?'Termin-Art bearbeiten':'Neue Termin-Art'}</h3>
     <div class="row"><label>Name<input name="name" required maxlength="40" value="${esc(t?.name)}"></label><label style="flex:0 0 90px;min-width:0">Farbe<input type="color" name="color" value="${esc(t?.color||'#4f46e5')}"></label></div>
     <h4>Funktionen</h4>${sw('rides','1','Fahrgemeinschaften (Fahrer / Mitfahrer)',t?t.rides:true)}`,
     async fd=>{const row={name:fd.get('name').trim(),color:fd.get('color'),rides:fd.has('rides')};
-      const {error}=t?await sb.from('event_types').update(row).eq('id',t.id):await sb.from('event_types').insert(row);return error?.message});
+      const {error}=t?await sb.from('event_types').update(row).eq('id',t.id):await sb.from('event_types').insert(inClub(row));return error?.message});
 }
 
 function groupDialog(g){
@@ -1627,7 +1636,7 @@ function groupDialog(g){
     async fd=>{
       const name=fd.get('name').trim(), want=fd.getAll('m');
       const r=g?await sb.from('groups').update({name}).eq('id',g.id).select().single()
-              :await sb.from('groups').insert({name}).select().single();
+              :await sb.from('groups').insert(inClub({name})).select().single();
       if(r.error)return r.error.message;
       const id=r.data.id;
       const del=mem.filter(u=>!want.includes(u)), add=want.filter(u=>!mem.includes(u));
@@ -1636,7 +1645,7 @@ function groupDialog(g){
     });
 }
 async function tabGroups(){
-  const [g,m]=await Promise.all([sb.from('groups').select('*').order('name'),sb.from('group_members').select('*')]);
+  const [g,m]=await Promise.all([byClub(sb.from('groups').select('*')).order('name'),sb.from('group_members').select('*')]);
   if(g.error||m.error)throw g.error||m.error;
   db.groups=g.data; db.members=m.data;
   const n=id=>db.members.filter(x=>x.group_id===id).length;
@@ -1667,7 +1676,7 @@ async function uploadMedia(files,key,id,startPos){
     if(f.size>MAX_MB*1024*1024)return {err:`„${f.name}" ist größer als ${MAX_MB} MB.`};
     const blob=await shrink(f);
     const ext=blob.type==='image/jpeg'?'jpg':((f.name.split('.').pop()||'jpg').toLowerCase().replace(/[^a-z0-9]/g,'').slice(0,5)||'jpg');
-    const path=`${id}/${Date.now()}-${rows.length}.${ext}`;
+    const path=clubPath(`${id}/${Date.now()}-${rows.length}.${ext}`);   // Ordner = Club (Speicher-Regeln, v37)
     const up=await sb.storage.from('media').upload(path,blob,{contentType:blob.type||f.type||undefined});
     if(up.error)return {err:up.error.message};
     rows.push({[key]:id,url:sb.storage.from('media').getPublicUrl(path).data.publicUrl,pos:startPos+rows.length});
@@ -1748,7 +1757,7 @@ async function pickImage(f,name,maxKB,current){
   if(!file||!file.size)return {url:current};
   if(file.size>maxKB*1024)return {err:`Datei zu groß (max. ${maxKB>=1000?(maxKB/1000)+' MB':maxKB+' KB'}).`};
   const ext=(file.name.split('.').pop()||'png').toLowerCase().replace(/[^a-z0-9]/g,'').slice(0,5)||'png';
-  const path=`${name}-${Date.now()}.${ext}`;   // neuer Name statt überschreiben – sonst zeigt der CDN-Cache das alte Bild
+  const path=clubPath(`${name}-${Date.now()}.${ext}`);   // neuer Name statt überschreiben – sonst zeigt der CDN-Cache das alte Bild
   const up=await sb.storage.from('branding').upload(path,file,{contentType:file.type||undefined});
   if(up.error)return {err:up.error.message};
   return {url:sb.storage.from('branding').getPublicUrl(path).data.publicUrl};
@@ -1815,7 +1824,7 @@ function tabSettings(){
   async init(){
     const f=$('#sf');
     if(can('settings.notify'))(async()=>{   // Versandstatus nachladen, damit das Formular nicht darauf warten muss
-      const {data,error}=await sb.rpc('notify_status');
+      const {data,error}=await sb.rpc('notify_status',club?{c:club}:undefined);
       const st=data?.[0], box=$('#nstat'); if(!box)return;
       if(error||!st)return box.innerHTML='Status nicht abrufbar – fehlt <code>migrations/011_v17.sql</code>?';
       box.innerHTML=(st.configured
@@ -1853,7 +1862,7 @@ function tabSettings(){
             let icon=brand.icon_url;
             if(L.url!==brand.logo_url){icon=null;
               const bl=L.url&&await makeIcon(f.elements.logo.files[0]);
-              if(bl){const path=`icon-${Date.now()}.png`, up=await sb.storage.from('branding').upload(path,bl,{contentType:'image/png'});
+              if(bl){const path=clubPath(`icon-${Date.now()}.png`), up=await sb.storage.from('branding').upload(path,bl,{contentType:'image/png'});
                 if(up.error)return err(up.error.message);
                 icon=sb.storage.from('branding').getPublicUrl(path).data.publicUrl}}
             row.icon_url=icon;
@@ -1866,7 +1875,7 @@ function tabSettings(){
         if(can('settings.ideas'))row.reply_anon_allowed=f.elements.rao.checked;
         const mine=SET_PERMS.filter(can).flatMap(a=>AREA_FEAT[a]), on=fd.getAll('feat');
         row.features=Object.keys(FEATURES).filter(k=>mine.includes(k)?on.includes(k):feat(k));   // fremde Bereiche unverändert
-        const {error}=await sb.from('app_settings').update(row).eq('id',true);
+        const {error}=await (club?sb.from('app_settings').update(row).eq('club_id',club):sb.from('app_settings').update(row).eq('id',true));
         if(error)return err(error.message);
         await loadBrand();
         $('#serr').textContent='Gespeichert.';$('#serr').className='ok';b.disabled=false;
@@ -1877,12 +1886,12 @@ function tabSettings(){
 
 function tabBackup(){
   return {html:`<div class="card narrow" style="margin:0">
-    ${can('backup.export')?`<h3>💾 Backup herunterladen</h3>
+    ${me.is_owner?`<h3>💾 Backup herunterladen</h3>
       <p class="muted small">Alle Daten der App als Datei – auch anonyme Stimmen und wer anonyme Vorschläge eingereicht hat.
         <b>Die Datei vertraulich aufbewahren.</b> Nicht enthalten: Logins und Passwörter, Bilddateien, Mail-/Push-Zugangsdaten.
         Das Herunterladen steht im Log.</p>
       <button type="button" id="bkdown">Backup herunterladen</button>`:''}
-    ${can('backup.import')?`<h3 style="margin-top:18px">📥 Backup einspielen</h3>
+    ${me.is_owner?`<h3 style="margin-top:18px">📥 Backup einspielen</h3>
       <p class="muted small"><b>Überschreibt alles</b> mit dem Stand aus der Datei: Termine, Zusagen, Beiträge, Umfragen, Vorschläge,
         Gruppen, Rollen und Rechte, Termin-Arten, Einstellungen und Log. Konten, die es seitdem nicht mehr gibt, kommen nicht zurück –
         ihre Zusagen und Stimmen fehlen dann. Geht nur mit einem Backup vom gleichen Datenbank-Stand.</p>
@@ -1918,7 +1927,7 @@ function tabBackup(){
 async function viewAdmin(tab){
   const TABS=[['users','Benutzer',can('users.approve')||can('users.manage')],['roles','Rollen',can('users.manage')],
     ['groups','Gruppen',can('groups.manage')],['types','Termin-Arten',can('settings.events')],
-    ['settings','Einstellungen',SET_PERMS.some(can)],['backup','Backup',can('backup.export')||can('backup.import')],
+    ['settings','Einstellungen',SET_PERMS.some(can)],['backup','Backup',me.is_owner],   // ganze Datenbank aller Clubs → bis Phase 3 nur Betreiber
     ['log','Log',can('log.view')]].filter(x=>x[2]);
   if(!TABS.some(x=>x[0]===tab))tab=TABS[0][0];
   const body=await {users:tabUsers,roles:tabRoles,groups:tabGroups,types:tabTypes,settings:tabSettings,backup:tabBackup,log:tabLog}[tab]();
@@ -1942,7 +1951,7 @@ async function viewAdmin(tab){
 }
 
 async function tabUsers(){
-  const {data:users,error}=await sb.rpc('list_users');if(error)throw error;
+  const {data:users,error}=await sb.rpc('list_users',club?{c:club}:undefined);if(error)throw error;
   const mgr=can('users.manage');
   const roleCell=u=>{
     if(u.is_owner)return '👑 Besitzer';
@@ -2023,7 +2032,7 @@ function details(l){
   return esc(s);
 }
 async function tabLog(){
-  const {data,error}=await sb.from('audit_log').select('*').order('at',{ascending:false}).limit(1000);  // shortcut: nur letzte 1000 Einträge, bei Bedarf serverseitig filtern/paginieren
+  const {data,error}=await byClub(sb.from('audit_log').select('*')).order('at',{ascending:false}).limit(1000);  // shortcut: nur letzte 1000 Einträge, bei Bedarf serverseitig filtern/paginieren
   if(error)throw error;
   const rows=data.map(l=>({...l,who:l.actor_name||'System',what:`${TBL[l.tbl]||l.tbl} ${OPS[l.op]}`,
     forOther:l.tbl==='parts'&&!!l.actor&&l.actor!==(l.new||l.old).user_id,det:details(l)}));
