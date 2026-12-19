@@ -243,6 +243,9 @@ td select{margin:0;min-width:140px}
 .gal a,.gal figure{position:relative;margin:0;aspect-ratio:4/3;border-radius:var(--r-sm);overflow:hidden;border:1px solid var(--line);display:block;cursor:pointer}
 .gal img{width:100%;height:100%;object-fit:cover;display:block;margin:0}
 .gal button{position:absolute;top:4px;right:4px;padding:2px 8px;font-size:13px;border-radius:999px;background:rgb(0 0 0/.6);color:#fff;box-shadow:none}
+.gal figure>span{display:flex;align-items:center;justify-content:center;height:100%;padding:6px;text-align:center;word-break:break-word}
+.docs{display:flex;flex-direction:column;gap:6px;margin-top:12px}
+.docs a.doc{word-break:break-word}
 #lb{max-width:min(96vw,1200px);width:auto;padding:0;border:0;background:transparent;box-shadow:none}
 #lb img{display:block;max-width:100%;max-height:88vh;border-radius:var(--r)}
 #lb form{position:absolute;top:10px;right:10px}
@@ -399,7 +402,7 @@ let bflt={q:'',unread:false,open:false,archive:false};
 let iflt=Object.assign({q:'',hideSt:['umgesetzt','abgelehnt'],mine:false},(()=>{try{return JSON.parse(store('iflt')||'{}')}catch(e){return {}}})());
 const THEMES={glass:'🫧 Glas',aurora:'🌈 Aurora',neon:'💡 Neon',mono:'▫️ Monochrom',plain:'◻️ Schlicht'};
 const FEATURES={board:'📌 Pinnwand',polls:'📊 Umfragen an Beiträgen',ideas:'💡 Vorschläge',
-  media:'🖼 Bilder an Terminen und Beiträgen',reactions:'👍 Reaktionen',reads:'👁 Gelesen-Anzeige',
+  media:'🖼 Bilder und Dokumente an Terminen und Beiträgen',reactions:'👍 Reaktionen',reads:'👁 Gelesen-Anzeige',
   rides:'🚗 Fahrgemeinschaften',maybe:'❔ Antwort „Vielleicht"',invites:'🎯 Angefragt (wessen Antwort erwartet wird)',
   mail:'✉️ Mail bei neuen Beiträgen',push:'📱 Push aufs Handy bei neuen Beiträgen',
   signup:'🔢 Beitritt per Club-Nummer (aus = nur per Einladungslink)',nick:'🏷 Spitznamen'};
@@ -758,7 +761,7 @@ async function viewNoClub(){
 // ---------- Zwei-Faktor-Anmeldung ----------
 // Supabase prüft den Code; die DB-Regeln sehen die erreichte Stufe im Token (aal1 / aal2).
 const factors=async()=>((await sb.auth.mfa.listFactors()).data?.totp||[]).filter(f=>f.status==='verified');
-const NEED_DB=39;   // bei jeder neuen Migration hier UND in der Migration hochzählen
+const NEED_DB=40;   // bei jeder neuen Migration hier UND in der Migration hochzählen
 let dbState={v:null,ok:true,missing:[]};
 async function checkDb(){
   // db_check() legt pruefen.sql an und nennt jede fehlende Datei einzeln – genauer als die Versionsnummer,
@@ -1266,7 +1269,7 @@ function viewEdit(id){
     if(add.length){const {error}=await sb.from('event_invites').insert(add);if(error)return showErr(error.message)}
     const files=[...(f.elements.pics?.files||[])];
     if(files.length){
-      if(files.length>MAX_MEDIA-pics.length)return showErr(`Höchstens ${MAX_MEDIA} Bilder pro Termin.`);
+      if(files.length>MAX_MEDIA-pics.length)return showErr(`Höchstens ${MAX_MEDIA} Bilder/Dokumente pro Termin.`);
       const up=await uploadMedia(files,'event_id',data.id,pics.length);
       if(up.err)return showErr(up.err);
     }
@@ -1505,7 +1508,7 @@ async function savePost(p,oldPoll,oldOpts,f,kind,pics){
 
     const files=[...(f.elements.pics?.files||[])];
     if(files.length){
-      if(files.length>MAX_MEDIA-pics.length)return showErr(`Höchstens ${MAX_MEDIA} Bilder pro Beitrag.`);
+      if(files.length>MAX_MEDIA-pics.length)return showErr(`Höchstens ${MAX_MEDIA} Bilder/Dokumente pro Beitrag.`);
       const up=await uploadMedia(files,'post_id',id,pics.length);
       if(up.err)return showErr(up.err);
     }
@@ -1730,7 +1733,17 @@ async function tabGroups(){
   return {html:`<div class="card"><div class="row between"><p class="muted small" style="margin:0">Gruppen sind unabhängig von Rollen – eine Person kann in mehreren sein. Genutzt als Zielgruppe für Pinnwand-Beiträge.</p><button data-new="group">+ Neue Gruppe</button></div>
     ${db.groups.map(x=>`<div class="item"><div><b>${esc(x.name)}</b><div class="muted small">${n(x.id)} ${n(x.id)===1?'Person':'Personen'}${n(x.id)?': '+esc(db.members.filter(y=>y.group_id===x.id).map(y=>userById(y.user_id)?.name||'?').join(', ')):''}</div></div>${menu('group',x.id)}</div>`).join('')||'<p class="muted">Noch keine Gruppen.</p>'}</div>`};
 }
-const MAX_MEDIA=10, MAX_MB=5;
+const MAX_MEDIA=10, MAX_MB=5, MAX_DOC_MB=10;
+// Dokumente (v40): Endung → Typ; muss zu allowed_mime_types des Speichers „media" passen (034_v40.sql)
+const DOC_EXT={pdf:'application/pdf',doc:'application/msword',docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls:'application/vnd.ms-excel',xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt:'application/vnd.ms-powerpoint',pptx:'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  odt:'application/vnd.oasis.opendocument.text',ods:'application/vnd.oasis.opendocument.spreadsheet',
+  odp:'application/vnd.oasis.opendocument.presentation',txt:'text/plain',csv:'text/csv'};
+const extOf=n=>(String(n).split('.').pop()||'').toLowerCase(), isPic=x=>x.type.startsWith('image/');
+const okFile=x=>isPic(x)||!!DOC_EXT[extOf(x.name)];
+// PDF im Browser öffnen, alles andere mit dem echten Dateinamen herunterladen
+const docHref=m=>extOf(m.url)==='pdf'?m.url:m.url+'?download='+encodeURIComponent(m.name);
 const mediaOf=(key,id)=>db.media.filter(m=>m[key]===id).sort((a,b)=>a.pos-b.pos);
 // Handyfotos sind 3–8 MB. Verkleinert landen ~300 KB im Speicher – das ist der eigentliche Hebel,
 // sonst ist das Supabase-Kontingent (1 GB Speicher, 5 GB Übertragung/Monat) schnell weg.
@@ -1751,13 +1764,16 @@ async function shrink(file,max=1600,q=.82){
 async function uploadMedia(files,key,id,startPos){
   const rows=[];
   for(const f of files){
-    if(f.size>MAX_MB*1024*1024)return {err:`„${f.name}" ist größer als ${MAX_MB} MB.`};
-    const blob=await shrink(f);
-    const ext=blob.type==='image/jpeg'?'jpg':((f.name.split('.').pop()||'jpg').toLowerCase().replace(/[^a-z0-9]/g,'').slice(0,5)||'jpg');
+    const doc=!isPic(f), mb=doc?MAX_DOC_MB:MAX_MB;
+    if(doc&&!DOC_EXT[extOf(f.name)])return {err:`„${f.name}": Dieser Dateityp geht nicht (PDF, Word, Excel, PowerPoint, OpenOffice, Text, CSV).`};
+    if(f.size>mb*1024*1024)return {err:`„${f.name}" ist größer als ${mb} MB.`};
+    const blob=doc?f:await shrink(f);
+    const ext=doc?extOf(f.name):blob.type==='image/jpeg'?'jpg':(extOf(f.name).replace(/[^a-z0-9]/g,'').slice(0,5)||'jpg');
     const path=clubPath(`${id}/${Date.now()}-${rows.length}.${ext}`);   // Ordner = Club (Speicher-Regeln, v37)
-    const up=await sb.storage.from('media').upload(path,blob,{contentType:blob.type||f.type||undefined});
+    const up=await sb.storage.from('media').upload(path,blob,{contentType:doc?DOC_EXT[ext]:(blob.type||f.type||undefined)});
     if(up.error)return {err:up.error.message};
-    rows.push({[key]:id,url:sb.storage.from('media').getPublicUrl(path).data.publicUrl,pos:startPos+rows.length});
+    rows.push({[key]:id,url:sb.storage.from('media').getPublicUrl(path).data.publicUrl,pos:startPos+rows.length,
+      ...(doc?{name:f.name.slice(0,120)}:{})});
   }
   if(!rows.length)return {rows};
   const {error}=await sb.from('media').insert(rows);
@@ -1779,8 +1795,15 @@ function exPick(f,gn,un,xn,init){
   box.innerHTML=list.length?picker(xn,list,[...sel]):'<p class="muted small">Erst eine Gruppe wählen – dann lassen sich einzelne Mitglieder ausnehmen.</p>';
 }
 const exHtml=xn=>`<h4>Ausnehmen</h4><p class="muted small" style="margin:0 0 4px">Gilt auch, wenn die Person über eine Gruppe drin wäre.</p><div data-x="${xn}"></div>`;
-const gallery=list=>feat('media')&&list.length?`<div class="gal">${list.map(m=>
-  `<a data-big="${esc(m.url)}"><img src="${esc(m.url)}" alt="" loading="lazy"></a>`).join('')}</div>`:'';
+// media.name gesetzt = Dokument (v40), sonst Bild
+const docLink=m=>`<a class="doc" href="${esc(docHref(m))}" target="_blank" rel="noopener">📄 ${esc(m.name)}</a>`;
+const gallery=all=>{
+  if(!feat('media')||!all.length)return '';
+  const pics=all.filter(m=>!m.name), docs=all.filter(m=>m.name);
+  return (pics.length?`<div class="gal">${pics.map(m=>
+    `<a data-big="${esc(m.url)}"><img src="${esc(m.url)}" alt="" loading="lazy"></a>`).join('')}</div>`:'')
+    +(docs.length?`<div class="docs">${docs.map(docLink).join('')}</div>`:'');
+};
 function showBig(url){
   dlg.innerHTML=`<form method="dialog"><button class="sec" aria-label="Schließen">✕</button></form><img src="${esc(url)}" alt="">`;
   dlg.id='lb'; dlg.showModal();
@@ -1790,11 +1813,15 @@ document.addEventListener('click',ev=>{const a=ev.target.closest('[data-big]');i
 // Bild-Felder im Formular: vorhandene mit Lösch-Knopf, dazu ein Datei-Feld
 function mediaField(list,left){
   if(!feat('media'))return '';
-  return `<fieldset><legend>Bilder <span style="font-weight:400">– noch ${left} möglich, je max. ${MAX_MB} MB</span></legend>
-    ${list.length?`<div class="gal">${list.map(m=>`<figure data-mid="${esc(m.id)}"><img src="${esc(m.url)}" alt="">
+  const pics=list.filter(m=>!m.name), docs=list.filter(m=>m.name);
+  return `<fieldset><legend>Bilder &amp; Dokumente <span style="font-weight:400">– noch ${left} möglich</span></legend>
+    ${pics.length?`<div class="gal">${pics.map(m=>`<figure data-mid="${esc(m.id)}"><img src="${esc(m.url)}" alt="">
       <button type="button" class="sec" data-mdel="${esc(m.id)}" aria-label="Bild entfernen">✕</button></figure>`).join('')}</div>`:''}
-    ${left>0?`<input type="file" name="pics" accept="image/*" multiple>
-      <p class="muted small" style="margin:6px 0 0">Du kannst Bilder auch ins Textfeld einfügen (Strg+V) oder hineinziehen.</p>
+    ${docs.length?`<div class="docs">${docs.map(m=>`<div class="row" data-mid="${esc(m.id)}">${docLink(m)}
+      <button type="button" class="sec" data-mdel="${esc(m.id)}" aria-label="Dokument entfernen">✕</button></div>`).join('')}</div>`:''}
+    ${left>0?`<input type="file" name="pics" accept="image/*,${Object.keys(DOC_EXT).map(x=>'.'+x).join(',')}" multiple>
+      <p class="muted small" style="margin:6px 0 0">Bilder je max. ${MAX_MB} MB (werden verkleinert), Dokumente (PDF, Word, Excel, PowerPoint, OpenOffice, Text, CSV) je max. ${MAX_DOC_MB} MB.
+        Du kannst Dateien auch ins Textfeld einfügen (Strg+V) oder hineinziehen.</p>
       <div class="gal" data-picprev></div>`
      :'<p class="muted small">Mehr geht nicht – erst eins entfernen.</p>'}</fieldset>`;
 }
@@ -1804,14 +1831,14 @@ function bindPics(f,left,onErr){
   if(!inp||!box)return;
   let urls=[];
   const show=()=>{
-    urls.forEach(URL.revokeObjectURL); urls=[...inp.files].map(x=>URL.createObjectURL(x));
-    box.innerHTML=urls.map((u,i)=>`<figure><img src="${u}" alt="">
+    urls.filter(Boolean).forEach(URL.revokeObjectURL); urls=[...inp.files].map(x=>isPic(x)?URL.createObjectURL(x):null);
+    box.innerHTML=urls.map((u,i)=>`<figure>${u?`<img src="${u}" alt="">`:`<span class="small">📄 ${esc(inp.files[i].name)}</span>`}
       <button type="button" class="sec" data-pdrop="${i}" aria-label="Auswahl entfernen">✕</button></figure>`).join('');
   };
   const put=list=>{
     const dt=new DataTransfer();
     for(const x of [...inp.files,...list])if(dt.items.length<left)dt.items.add(x);
-    if([...inp.files].length+list.length>left)onErr(`Höchstens ${MAX_MEDIA} Bilder – ${left} passen hier noch rein.`);
+    if([...inp.files].length+list.length>left)onErr(`Höchstens ${MAX_MEDIA} Dateien – ${left} passen hier noch rein.`);
     inp.files=dt.files; show();
   };
   inp.onchange=()=>put([]);
@@ -1819,7 +1846,7 @@ function bindPics(f,left,onErr){
     const keep=[...inp.files].filter((_,i)=>i!==+b.dataset.pdrop), dt=new DataTransfer();
     keep.forEach(x=>dt.items.add(x)); inp.files=dt.files; show()};
   const grab=e=>{
-    const files=[...(e.clipboardData||e.dataTransfer).files].filter(x=>x.type.startsWith('image/'));
+    const files=[...(e.clipboardData||e.dataTransfer).files].filter(okFile);
     if(!files.length)return;
     e.preventDefault(); put(files);
   };
@@ -2062,7 +2089,9 @@ async function tabUsers(){
       <button type="button" class="sec" data-revoke="${esc(i.code)}" title="Widerrufen" aria-label="Link widerrufen">✕</button></div></div>`).join('')}</div>`:''}
     </div>`:''}
     <div class="card"><div class="tw"><table class="users"><thead><tr><th>Name</th><th>Rollen</th><th></th></tr></thead><tbody id="ut">
-    ${users.map(u=>`<tr><td><b>${esc(u.name)}</b>${u.nick?` <span class="muted small">„${esc(u.nick)}“</span>`:''}<div class="muted small">${esc(u.email)}</div></td><td>${roleCell(u)}</td>
+    ${users.map(u=>u.is_owner&&u.id!==me.id?`<tr><td><b>Betreiber</b><div class="muted small">ClubFunk – für Fragen, Probleme, Wünsche</div></td><td>👑 Besitzer</td>
+      <td class="act">${club?`<button class="sec" data-opmsg="1" title="Nachricht an den Betreiber" aria-label="Nachricht an den Betreiber">✉️</button>`:''}</td></tr>`
+     :`<tr><td><b>${esc(u.name)}</b>${u.nick?` <span class="muted small">„${esc(u.nick)}“</span>`:''}<div class="muted small">${esc(u.email)}</div></td><td>${roleCell(u)}</td>
       <td class="act">${!u.is_owner&&u.id!==me.id&&db.roles.some(mayGrant)?`<button class="sec" data-roles="${esc(u.id)}" title="Rollen" aria-label="Rollen von ${esc(u.name)}">🔑</button>`:''}${!u.is_owner||u.id===me.id?`<button class="sec" data-editname="${esc(u.id)}" title="Name ändern" aria-label="Name von ${esc(u.name)} ändern">✏️</button>`:''}${!u.is_owner&&!(u.roles||[]).length?`<button class="sec" data-reject="${esc(u.id)}" data-name="${esc(u.name)}" title="Anfrage ablehnen" aria-label="Anfrage von ${esc(u.name)} ablehnen">✕</button>`:''}${mgr&&!u.is_owner&&u.id!==me.id?`<button class="sec" data-deluser="${esc(u.id)}" data-name="${esc(u.name)}" title="Konto löschen (alle Clubs)" aria-label="${esc(u.name)} löschen">🗑</button>`:''}</td></tr>`).join('')}
     </tbody></table></div></div>`,
   init(){
@@ -2077,6 +2106,7 @@ async function tabUsers(){
       const r=ev.target.closest('button[data-revoke]'); if(!r||!confirm('Link widerrufen? Wer ihn noch hat, kommt damit nicht mehr rein.'))return;
       const {error}=await sb.rpc('club_invite_revoke',{cd:r.dataset.revoke});error?showErr(error.message):render()};
     $('#ut').onclick=async ev=>{
+      if(ev.target.closest('button[data-opmsg]'))return opMsgDialog();
       const rj=ev.target.closest('button[data-reject]');
       if(rj){if(!confirm(`Beitrittsanfrage von ${rj.dataset.name} ablehnen?`))return;
         const {error}=await sb.from('club_requests').delete().eq('club_id',club).eq('user_id',rj.dataset.reject);
@@ -2088,19 +2118,40 @@ async function tabUsers(){
       const {error}=await sb.rpc('admin_delete_user',{uid:b.dataset.deluser});error?showErr(error.message):render()};
   }};
 }
+// Nachricht an den Betreiber (v40): landet nur bei ihm (Liste unter Verwaltung → Clubs + Glocke)
+function opMsgDialog(){
+  openDialog(`<h3>Nachricht an den Betreiber</h3>
+    <p class="muted small">Für Fragen, Probleme oder Wünsche rund um die App. Er sieht deinen Namen, deine E-Mail-Adresse und den Club ${esc(clubLabel)} und antwortet dir per E-Mail.</p>
+    <label>Nachricht<textarea name="t" required maxlength="2000" rows="6"></textarea></label>`,
+    async fd=>{const {error}=await sb.rpc('operator_message_send',{c:club,t:fd.get('t')});
+      if(error)return error.message; showErr('Nachricht gesendet.',1)});
+  dlg.querySelector('#df button:not(.sec)').textContent='Senden';
+}
 // Link in die Zwischenablage; geht das nicht (alter Browser, kein https), zum Abschreiben anzeigen
 async function copyLink(u){
   try{await navigator.clipboard.writeText(u);showErr('Link kopiert: '+u,1)}catch(e){prompt('Link kopieren:',u)}
 }
 // Betreiber: Clubs anlegen – mit Standardrollen; den Admin holt man danach per Einladungslink (Rolle Admin)
-function tabClubs(){
-  return {html:`<div class="card"><h3>Clubs</h3>${myClubs.map(c=>`<div class="item"><div><b>${esc(c.label)}</b>
+async function tabClubs(){
+  const {data:msgs,error}=await sb.from('operator_messages').select('*').order('created_at',{ascending:false});
+  if(error)throw error;
+  const cl=id=>myClubs.find(c=>c.id===id)?.label||'(Club gelöscht)';
+  return {html:`<div class="card"><h3>✉️ Nachrichten an dich</h3><div id="opm">${msgs.map(m=>`<div class="item"><div>
+      <b>${esc(m.from_name)}</b> <span class="muted small">· ${esc(cl(m.club_id))} · ${esc(fmtDT(m.created_at))}</span>
+      ${m.from_email?`<div class="small"><a href="mailto:${esc(m.from_email)}?subject=${encodeURIComponent('ClubFunk: Deine Nachricht')}">${esc(m.from_email)}</a></div>`:''}
+      <p class="desc" style="margin:6px 0 0">${esc(m.body)}</p></div>
+      <div class="act"><button type="button" class="sec" data-opdel="${esc(m.id)}" title="Löschen" aria-label="Nachricht löschen">🗑</button></div></div>`).join('')
+      ||'<p class="muted">Keine Nachrichten.</p>'}</div></div>
+    <div class="card"><h3>Clubs</h3>${myClubs.map(c=>`<div class="item"><div><b>${esc(c.label)}</b>
       ${c.id===club?' <span class="chip">aktuell</span>':''}<div class="muted small">Nummer ${esc(c.number)}</div></div></div>`).join('')}
     <form id="cf" class="row" style="align-items:flex-end;margin-top:12px"><label>Neuer Club <span class="muted">(eindeutig, z. B. „TSG Salach Badminton")</span><input name="n" required maxlength="60"></label>
       <button>Anlegen</button></form>
     <p class="muted small">Danach bist du im neuen Club: unter Benutzer einen Einladungslink mit der Rolle Admin erstellen
       und dem Verantwortlichen schicken.</p></div>`,
-  init(){$('#cf').onsubmit=async ev=>{ev.preventDefault();
+  init(){
+    $('#opm').onclick=async ev=>{const b=ev.target.closest('button[data-opdel]'); if(!b||!confirm('Nachricht löschen?'))return;
+      const {error}=await sb.from('operator_messages').delete().eq('id',b.dataset.opdel); error?showErr(error.message):render()};
+    $('#cf').onsubmit=async ev=>{ev.preventDefault();
     const {data,error}=await sb.rpc('club_create',{n:ev.target.elements.n.value.trim()});
     if(error)return showErr(error.message);
     wantClub=data;location.hash='#admin/users'}}};
@@ -2120,7 +2171,7 @@ function tabTypes(){
 // ---------- Log ----------
 const TBL={events:'Termin',parts:'Teilnahme',profiles:'Benutzer',roles:'Rolle',event_types:'Termin-Art',
   posts:'Beitrag',polls:'Umfrage',poll_options:'Umfrage-Option',groups:'Gruppe',group_members:'Gruppen-Mitglied',
-  post_targets:'Zielgruppe',media:'Bild',app_settings:'Einstellungen',event_invites:'Anfrage',backup:'Backup',profile_roles:'Rollen-Zuordnung',
+  post_targets:'Zielgruppe',media:'Bild/Dokument',app_settings:'Einstellungen',event_invites:'Anfrage',backup:'Backup',profile_roles:'Rollen-Zuordnung',
   ride_reservations:'Platzreservierung'};
 const OPS={INSERT:'erstellt',UPDATE:'geändert',DELETE:'gelöscht',EXPORT:'heruntergeladen',IMPORT:'eingespielt'};
 const FIELDS={title:'Titel',type_id:'Art',date:'Datum',time:'Uhrzeit',end_time:'bis',end_date:'bis Datum',deadline:'Anmeldeschluss',max_parts:'Max. Teilnehmer',location:'Ort',meet_place:'Treffpunkt',meet_time:'Treffzeit',descr:'Beschreibung',status:'Status',ride:'Anreise',seats:'Plätze',
