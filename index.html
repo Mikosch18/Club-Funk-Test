@@ -118,6 +118,8 @@ nav.main a.on,.subnav a.on{background:var(--acc-soft);color:color-mix(in srgb,va
 .hintbar .notice>span{flex:1;min-width:200px}
 #mode,.who .icon{background:none;border:1px solid var(--line);color:var(--fg);padding:4px 11px;font-size:19px;line-height:1.25;box-shadow:none}
 #mode:hover,.who .icon:hover{background:color-mix(in srgb,var(--fg) 6%,transparent)}
+.clubpick{display:grid;gap:10px}.clubpick button{justify-content:flex-start;gap:12px;font-size:17px;padding:12px 14px}
+.clubpick img{max-height:36px;max-width:72px;border-radius:8px}
 .who .icon{font-size:17px}.who .nm{display:inline-block;max-width:16ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}
 @media (max-width:520px){.who .nm{display:none}}   /* Handy: nur ⚙️, Name steht im Konto-Dialog */
 @media (max-width:759px){
@@ -378,8 +380,10 @@ const fmtDT=d=>new Date(d).toLocaleString('de-DE',{weekday:'short',day:'2-digit'
 const toLocalInput=d=>{const x=new Date(d);x.setMinutes(x.getMinutes()-x.getTimezoneOffset());return x.toISOString().slice(0,16)};
 const opts=(o,sel)=>Object.entries(o).map(([k,v])=>`<option value="${k}" ${k===sel?'selected':''}>${v}</option>`).join('');
 let sb=null, me=null, recovery=false, seq=0, loginMsg='', curView='';
-// v37: aktueller Club (Phase 1: der erste, den man sieht). Ohne Migration 031 null → Abfragen wie bisher ohne club_id
-let club=null;
+// aktueller Club (v39: Auswahl bei mehreren). Ohne Migration 031 null → Abfragen wie bisher ohne club_id.
+// myClubs = sichtbare Clubs (Mitglied; Betreiber: alle); wantClub = Club aus einem Benachrichtigungs-Link (?c=…)
+let club=null, myClubs=[], wantClub=null;
+const clubLabel=id=>myClubs.find(c=>c.id===id)?.label||'';
 const byClub=q=>club?q.eq('club_id',club):q, inClub=o=>club?{...o,club_id:club}:o, clubPath=p=>club?`${club}/${p}`:p;
 let db={users:[],roles:[],types:[],events:[],parts:{},posts:[],reads:[],
         groups:[],members:[],targets:[],polls:{},proles:[],pollOpts:[],results:{},myVotes:[],reactions:[],media:[],ideas:[],invites:[],resv:[],inbox:null};
@@ -398,7 +402,7 @@ const FEATURES={board:'📌 Pinnwand',polls:'📊 Umfragen an Beiträgen',ideas:
   media:'🖼 Bilder an Terminen und Beiträgen',reactions:'👍 Reaktionen',reads:'👁 Gelesen-Anzeige',
   rides:'🚗 Fahrgemeinschaften',maybe:'❔ Antwort „Vielleicht"',invites:'🎯 Angefragt (wessen Antwort erwartet wird)',
   mail:'✉️ Mail bei neuen Beiträgen',push:'📱 Push aufs Handy bei neuen Beiträgen',
-  signup:'📝 Selbst registrieren auf der Login-Seite',nick:'🏷 Spitznamen'};
+  signup:'🔢 Beitritt per Club-Nummer (aus = nur per Einladungslink)',nick:'🏷 Spitznamen'};
 // Bereich -> Schalter darin; muss zu feature_area() in migrations/016_v22.sql passen
 const AREA_FEAT={'settings.look':[],'settings.events':['rides','maybe','invites'],
   'settings.board':['board','polls','media','reactions','reads'],'settings.ideas':['ideas'],
@@ -557,7 +561,7 @@ async function bellDialog(){
     list.splice(0,list.length,...(id==null?[]:list.filter(x=>x.id!==id))); draw(); drawBell()};
   const draw=()=>{
     dlg.innerHTML=`<h3>🔔 Benachrichtigungen</h3>${list.length?`<ul class="inbox">${list.map(n=>`<li class="${n.read_at?'':'new'}">
-      <a href="${/^#[\w\/-]*$/.test(n.url||'')?esc(n.url):'#'}" data-open="${esc(n.id)}"><b>${esc(n.title)}</b>${n.body?`<div class="small">${esc(n.body)}</div>`:''}
+      <a href="${/^#[\w\/-]*$/.test(n.url||'')?esc(n.url):'#'}" data-open="${esc(n.id)}">${myClubs.length>1&&clubLabel(n.club_id)?`<div class="muted small">${esc(clubLabel(n.club_id))}</div>`:''}<b>${esc(n.title)}</b>${n.body?`<div class="small">${esc(n.body)}</div>`:''}
       <div class="muted small">${esc(fmtDT(n.created_at))}</div></a>
       ${v30?`<button type="button" class="sec small" data-del="${esc(n.id)}" title="Löschen" aria-label="Löschen">✕</button>`:''}</li>`).join('')}</ul>`
       :'<p class="muted">Keine Benachrichtigungen.</p>'}
@@ -571,7 +575,10 @@ async function bellDialog(){
       const n=list.find(x=>String(x.id)===a.dataset.open);
       // erst speichern, dann wechseln – sonst lädt die neue Seite den alten Stand
       if(v30&&!n.read_at&&!(await sb.rpc('inbox_open',{nid:n.id})).error)n.read_at=new Date().toISOString();
-      dlg.close(); location.hash=a.getAttribute('href')});
+      // aus einem anderen Club: dorthin wechseln (Entscheidung User: Benachrichtigung öffnet ihren Club)
+      const h=a.getAttribute('href'), sw=n.club_id&&n.club_id!==club&&myClubs.some(c=>c.id===n.club_id);
+      if(sw)club=n.club_id;
+      dlg.close(); if(sw&&location.hash===h)render(); else location.hash=h});
   };
   draw(); dlg.showModal();
   if(!list.some(unseen))return;
@@ -639,6 +646,11 @@ async function render(){
   const t=++seq;  // nur der letzte render() darf zeichnen
   try{
     if(dlg.open)dlg.close();
+    // Einladungslink #join=CODE merken (übersteht Anmeldung/Registrierung) und aus der Adresse nehmen
+    const jm=location.hash.match(/^#join=([0-9a-f]{10,64})$/i);
+    if(jm){store('joinCode',jm[1]);history.replaceState(null,'',location.pathname+location.search)}
+    const pc=new URLSearchParams(location.search).get('c');   // aus Mail/Push: diesen Club öffnen
+    if(pc){wantClub=pc;history.replaceState(null,'',location.pathname+location.hash)}
     if(recovery)return viewRecovery();
     const {data:{session}}=await sb.auth.getSession();
     if(t!==seq)return;
@@ -651,16 +663,26 @@ async function render(){
     // eigene Zuordnung ist auch ohne Freigabe lesbar – leer heißt nicht freigegeben
     const {data:pr,error:pe}=await sb.from('profile_roles').select('role_id').eq('user_id',session.user.id);
     if(pe)throw pe;
-    if(!p||(!pr.length&&!p.is_owner)){  // nicht freigegeben → gar nicht erst reinlassen
-      loginMsg='Dein Konto ist noch nicht freigegeben. Ein Admin muss dich erst freischalten – danach kannst du dich anmelden.';
+    if(!p){  // Profil fehlt (Konto halb angelegt) → gar nicht erst reinlassen
+      loginMsg='Dein Konto ist noch nicht eingerichtet. Bitte melde dich beim Club.';
       await sb.auth.signOut();return viewLogin();
     }
-    me={...withNick(p),roles:pr.map(x=>x.role_id)};
-    // Club wählen: Phase 1 = erster sichtbarer Club (Club-Wechsler kommt in Phase 2); Einstellungen dieses Clubs laden
-    const cl=await sb.from('clubs').select('id').order('created_at');
+    me={...withNick(p),roles:pr.map(x=>x.role_id),email:session.user.email};
+    const jc=store('joinCode');
+    if(jc){store('joinCode','');const c=await joinClub(jc);if(t!==seq)return;if(c){wantClub=c;return render()}}
+    if(!pr.length&&!p.is_owner)return viewNoClub();   // noch in keinem Club: Anfrage per Nummer / Link
+    // Club wählen: bei mehreren immer Auswahl (außer der Link nennt einen), sonst der eine
+    const [cl,st]=await Promise.all([sb.from('clubs').select('id,name,number').order('created_at'),
+      sb.from('app_settings').select('club_id,name,logo_url')]);
     if(t!==seq)return;
-    const c=cl.error?null:cl.data[0]?.id||null;
-    if(c!==club||(c&&brand.club_id!==c)){club=c;await loadBrand()}
+    myClubs=cl.error?[]:cl.data.map(c=>{const s=(st.data||[]).find(x=>x.club_id===c.id);
+      return {...c,label:s?.name||c.name,logo:httpsUrl(s?.logo_url)}});
+    const has=id=>myClubs.some(c=>c.id===id);
+    if(has(wantClub))club=wantClub;
+    wantClub=null;
+    if(!has(club))club=myClubs.length===1?myClubs[0].id:null;
+    if(!club&&myClubs.length>1)return viewClubPick();
+    if(club&&brand.club_id!==club)await loadBrand();
     const mfa=await checkMfa();
     await checkDb();
     // Rolle verlangt MFA, es ist aber noch keiner eingerichtet -> ohne Einrichtung geht nichts
@@ -677,6 +699,7 @@ async function render(){
     who.innerHTML=(db.inbox?`<button type="button" class="sec icon bell" id="bell" onclick="bellDialog()" title="${bellLabel()}" aria-label="${bellLabel()}">${bellHtml()}</button>`:'')
     +`<button class="link" onclick="accountDialog()" aria-label="Mein Konto: ${esc(me.name)}" title="Mein Konto (${esc(myRoles())}) und Zwei-Faktor-Anmeldung">`
     +`${mfaState.has?'🔐':'⚙️'} <span class="nm">${esc(me.name)}</span></button>`
+    +(myClubs.length>1?`<button class="sec icon" onclick="switchClub()" title="Club wechseln (jetzt: ${esc(clubLabel(club))})" aria-label="Club wechseln">🔀</button>`:'')
     +`<button class="sec icon" onclick="logout()" title="Abmelden" aria-label="Abmelden">🚪</button>`;
     // einmal je Gerät aktiv fragen statt nur still anzubieten; "Nicht jetzt" merkt sich das
     if(mfa.ok&&!mfa.has&&!store('mfaSeen'))return viewMfaEnroll(false);
@@ -696,12 +719,44 @@ async function render(){
 }
 async function logout(){loginMsg='';hint.innerHTML='';
   try{await pushOff()}catch(e){}   // sonst bekommt der Nächste an diesem Gerät die Mitteilungen des Vorigen
+  club=null;myClubs=[];
   await sb.auth.signOut();location.hash=''}
+function switchClub(){club=null;if(location.hash)history.replaceState(null,'',location.pathname+location.search);render()}
+const logoutBtn=()=>`<button class="sec icon" onclick="logout()" title="Abmelden" aria-label="Abmelden">🚪</button>`;
+function viewClubPick(){
+  who.innerHTML=logoutBtn();$('#nav').innerHTML='';hint.innerHTML='';
+  app.innerHTML=`<div class="card narrow"><h2>Club wählen</h2><div class="clubpick">${myClubs.map(c=>
+    `<button type="button" class="sec" data-club="${esc(c.id)}">${c.logo?`<img src="${esc(c.logo)}" alt="">`:''}<span>${esc(c.label)}</span></button>`).join('')}</div></div>`;
+  app.querySelectorAll('[data-club]').forEach(b=>b.onclick=()=>{club=b.dataset.club;render()});
+}
+// Einladungslink einlösen: erst zeigen, wohin es geht
+async function joinClub(code){
+  const {data,error}=await sb.rpc('club_invite_info',{cd:code}), i=data?.[0];
+  if(error||!i){alert('Dieser Einladungslink gilt nicht (mehr).');return null}
+  if(!confirm(`Dem Club „${i.club}“ beitreten (als ${i.role})?`))return null;
+  const r=await sb.rpc('club_join',{cd:code});
+  if(r.error){alert(de(r.error.message));return null}
+  return r.data;
+}
+async function viewNoClub(){
+  who.innerHTML=logoutBtn();$('#nav').innerHTML='';hint.innerHTML='';
+  const {data:rq}=await sb.from('club_requests').select('club_id').eq('user_id',me.id);
+  app.innerHTML=`<form id="f" class="card narrow"><h2>Noch in keinem Club</h2>
+    <p>${rq?.length?'⏳ Deine Beitrittsanfrage läuft – ein Admin des Clubs muss dich freigeben. Danach die Seite neu laden.'
+      :'Du bist angemeldet, aber noch in keinem Club.'}</p>
+    <p class="small">Mit <b>Einladungslink</b>: einfach den Link öffnen – dann bist du sofort drin.</p>
+    <label>Oder Club-Nummer (bekommst du vom Club)<input name="nr" required maxlength="12" inputmode="numeric" autocomplete="off"></label>
+    <div style="margin-top:12px"><button>Beitritt anfragen</button></div><p class="err" id="err"></p></form>`;
+  $('#f').onsubmit=async e=>{e.preventDefault();
+    const {error}=await sb.rpc('club_request',{nr:e.target.elements.nr.value.trim()});
+    if(error)return showErr(error.message);
+    e.target.reset();showErr('Anfrage gesendet – ein Admin des Clubs muss dich jetzt freigeben.',1)};
+}
 
 // ---------- Zwei-Faktor-Anmeldung ----------
 // Supabase prüft den Code; die DB-Regeln sehen die erreichte Stufe im Token (aal1 / aal2).
 const factors=async()=>((await sb.auth.mfa.listFactors()).data?.totp||[]).filter(f=>f.status==='verified');
-const NEED_DB=38;   // bei jeder neuen Migration hier UND in der Migration hochzählen
+const NEED_DB=39;   // bei jeder neuen Migration hier UND in der Migration hochzählen
 let dbState={v:null,ok:true,missing:[]};
 async function checkDb(){
   // db_check() legt pruefen.sql an und nennt jede fehlende Datei einzeln – genauer als die Versionsnummer,
@@ -872,6 +927,8 @@ async function accountDialog(){
   openDialog(`<h3>Mein Konto</h3><p class="muted small">${esc(me.real)} · <span class="badge">${esc(myRoles())}</span></p>
     ${feat('nick')?`<label>Spitzname <span class="muted">(leer = echter Name)</span><input name="nick" maxlength="30" value="${esc(me.nick)}"></label>
       <p class="muted small" style="margin:4px 0 0">Erscheint überall statt deines Namens. Die Verwaltung sieht weiterhin beides.</p>`:''}
+    <label>E-Mail<input name="email" type="email" required autocomplete="email" value="${esc(me.email)}"></label>
+    <p class="muted small" style="margin:4px 0 0">Ändern: Supabase schickt einen Bestätigungs-Link; die neue Adresse gilt erst danach.</p>
     <h4>Zwei-Faktor-Anmeldung</h4>
     <p class="small">${fs.length?'✅ Aktiv – beim Anmelden wird ein Code abgefragt.'
       :(need?'<span class="warn">Deine Rolle verlangt sie.</span>':'Empfohlen: schützt dein Konto auch, wenn jemand dein Passwort kennt.')}</p>
@@ -894,6 +951,12 @@ async function accountDialog(){
     async fd=>{
       store('myTheme',fd.get('mytheme')||'');
       store('myAccent',fd.has('myacc')?fd.get('myaccent'):'');
+      const em=fd.get('email').trim();
+      if(em&&em!==me.email){
+        const {error}=await sb.auth.updateUser({email:em},{emailRedirectTo:here()});
+        if(error)return error.message;
+        alert(`Bestätigungs-Link ist unterwegs an ${em} (je nach Einstellung auch an die bisherige Adresse). Bis zum Klick gilt die alte Adresse.`);
+      }
       if(fd.has('nick')&&fd.get('nick').trim()!==(me.nick||'')){
         const {error}=await sb.rpc('nick_set',{c:club,n:fd.get('nick')});
         if(error)return error.message;
@@ -936,19 +999,23 @@ async function accountDialog(){
 // ---------- Login ----------
 async function viewLogin(mode='login'){
   const T={login:'Anmelden',reg:'Registrieren',reset:'Passwort vergessen'};
+  // Einladungslink offen? Dann zeigen, wohin er führt (der Code ist das Geheimnis, Infos gibt es auch ohne Anmeldung)
+  const jc=store('joinCode'), inv=jc?(await sb.rpc('club_invite_info',{cd:jc})).data?.[0]:null;
   app.innerHTML=`<form id="f" class="card narrow" style="margin-top:6vh">
     <div style="text-align:center;margin-bottom:6px">${!brand.logo_url&&brand.name===BRAND_DEF.name
       ?`<img id="logobig" src="logo-gross.svg" alt="${esc(brand.name)}" style="width:160px;max-width:100%;border-radius:28px">`
       :`<img src="${esc(brand.logo_url||'logo.svg')}" alt="" style="max-height:72px;max-width:100%;border-radius:${brand.logo_url?10:16}px">
       <div style="font-weight:750;font-size:19px;margin-top:4px">${esc(brand.name)}</div>`}</div>
     <h2>${T[mode]}</h2>
+    ${inv&&mode!=='reset'?`<p class="ok">📨 Einladung in den Club <b>${esc(inv.club)}</b> (als ${esc(inv.role)}). Melde dich an oder registriere dich – danach bist du drin.</p>`:''}
     ${mode==='reg'?`<div class="row"><label>Vorname<input name="fn" required maxlength="50" autocomplete="given-name"></label>
       <label>Nachname<input name="ln" required maxlength="50" autocomplete="family-name"></label></div>
-      ${feat('nick')?'<label>Spitzname (optional, wird statt des Namens angezeigt)<input name="nick" maxlength="30" autocomplete="nickname"></label>':''}`:''}
+      ${feat('nick')?'<label>Spitzname (optional, wird statt des Namens angezeigt)<input name="nick" maxlength="30" autocomplete="nickname"></label>':''}
+      ${inv?'':'<label>Club-Nummer <span class="muted">(falls du keinen Einladungslink hast)</span><input name="nr" maxlength="12" inputmode="numeric" autocomplete="off"></label>'}`:''}
     <label>E-Mail<input name="email" type="email" required autocomplete="email"></label>
     ${mode!=='reset'?`<label>Passwort${mode==='reg'?' (min. 8 Zeichen)':''}<input name="pw" type="password" required minlength="8" autocomplete="${mode==='reg'?'new-password':'current-password'}"></label>`:''}
     <div style="margin-top:16px"><button style="width:100%;justify-content:center">${mode==='reset'?'Link zuschicken':T[mode]}</button></div><p class="err" id="err"></p>
-    <div class="row between">${Object.keys(T).filter(m=>m!==mode&&(m!=='reg'||feat('signup'))).map(m=>`<button type="button" class="link" data-m="${m}">${m==='reg'?'Neu registrieren':T[m]}</button>`).join('')}</div>
+    <div class="row between">${Object.keys(T).filter(m=>m!==mode).map(m=>`<button type="button" class="link" data-m="${m}">${m==='reg'?'Neu registrieren':T[m]}</button>`).join('')}</div>
     <p class="muted small" id="ownerhint" hidden>Ersteinrichtung: Noch kein Besitzer festgelegt. Registriere dich und führe danach die Besitzer-Zeile aus der README im Supabase SQL Editor aus.</p></form>`;
   if(loginMsg)showErr(loginMsg);
   const f=$('#f');
@@ -960,9 +1027,12 @@ async function viewLogin(mode='login'){
       if(mode==='reg'){const fn=v.fn.trim(), ln=v.ln.trim();
         // name zusätzlich, damit auch eine Datenbank ohne Migration 016 den vollen Namen bekommt
         const {data,error}=await sb.auth.signUp({email:v.email,password:v.pw,options:{emailRedirectTo:here(),
-          data:{first_name:fn,last_name:ln,name:(fn+' '+ln).slice(0,50),nick:v.nick?.trim()||undefined}}});
+          data:{first_name:fn,last_name:ln,name:(fn+' '+ln).slice(0,50),nick:v.nick?.trim()||undefined,
+            invite:inv?jc:undefined,club_nr:!inv&&v.nr?.trim()||undefined}}});
         if(error)throw error;
-        showErr(data.session?'Registriert – ein Admin muss dein Konto noch freigeben.':'Bestätigungs-Mail ist unterwegs – Link anklicken. Danach muss ein Admin dein Konto freigeben.',1)}
+        if(inv)store('joinCode','');   // die Datenbank löst den Link bei der Registrierung schon ein
+        const next=inv?`bist du im Club „${inv.club}“.`:'muss ein Admin des Clubs dich freigeben (oder du öffnest einen Einladungslink).';
+        showErr(data.session?'Registriert – danach '+next:'Bestätigungs-Mail ist unterwegs – Link anklicken. Danach '+next,1)}
       if(mode==='reset'){const {error}=await sb.auth.resetPasswordForEmail(v.email,{redirectTo:here()});if(error)throw error;
         showErr('Falls die Adresse registriert ist, kommt gleich eine Mail.',1)}
     }catch(err){showErr(err.message)}finally{btn.disabled=false}};
@@ -1822,8 +1892,8 @@ function tabSettings(){
       <p class="muted small" style="margin:4px 0 0">Abgeschaltet verschickt der Server über diesen Weg nichts mehr.</p>
       <div id="nstat" class="muted small" style="margin-top:8px">Wird geprüft …</div>`)}
     ${sec('settings.access','🔑 Zugang & Namen',`${sws('settings.access')}
-      <p class="muted small" style="margin:4px 0 0">„Selbst registrieren" aus blendet nur den Knopf aus. Ganz zu ist es erst mit
-        Supabase → Authentication → Sign In / Providers → „Allow new users to sign up" aus. Neue Konten brauchen ohnehin eine Freigabe.
+      <p class="muted small" style="margin:4px 0 0">Club-Nummer an: wer die Nummer kennt, kann beim Registrieren oder danach
+        einen Beitritt anfragen – du gibst frei. Aus: neue Mitglieder nur per Einladungslink (Verwaltung → Benutzer).
         Spitznamen aus: überall wieder echte Namen, gesetzte Spitznamen bleiben gespeichert.</p>`)}
     <div style="margin-top:16px"><button>Speichern</button></div><p class="err" id="serr"></p></form>`,
   async init(){
@@ -1932,10 +2002,10 @@ function tabBackup(){
 async function viewAdmin(tab){
   const TABS=[['users','Benutzer',can('users.approve')||can('users.manage')],['roles','Rollen',can('users.manage')],
     ['groups','Gruppen',can('groups.manage')],['types','Termin-Arten',can('settings.events')],
-    ['settings','Einstellungen',SET_PERMS.some(can)],['backup','Backup',me.is_owner],   // ganze Datenbank aller Clubs → bis Phase 3 nur Betreiber
+    ['settings','Einstellungen',SET_PERMS.some(can)],['clubs','Clubs',me.is_owner],['backup','Backup',me.is_owner],   // ganze Datenbank aller Clubs → bis Phase 3 nur Betreiber
     ['log','Log',can('log.view')]].filter(x=>x[2]);
   if(!TABS.some(x=>x[0]===tab))tab=TABS[0][0];
-  const body=await {users:tabUsers,roles:tabRoles,groups:tabGroups,types:tabTypes,settings:tabSettings,backup:tabBackup,log:tabLog}[tab]();
+  const body=await {users:tabUsers,roles:tabRoles,groups:tabGroups,types:tabTypes,settings:tabSettings,clubs:tabClubs,backup:tabBackup,log:tabLog}[tab]();
   app.innerHTML=`<div class="head"><h2>Verwaltung</h2></div><nav class="subnav">${TABS.map(([k,l])=>`<a href="#admin/${k}" class="${k===tab?'on':''}">${l}</a>`).join('')}</nav>
     <p class="err" id="err"></p>${body.html}`;
   body.init?.();
@@ -1956,27 +2026,80 @@ async function viewAdmin(tab){
 }
 
 async function tabUsers(){
-  const {data:users,error}=await sb.rpc('list_users',club?{c:club}:undefined);if(error)throw error;
-  const mgr=can('users.manage');
+  const [{data:users,error},iv]=await Promise.all([sb.rpc('list_users',club?{c:club}:undefined),
+    club?sb.from('club_invites').select('*').order('created_at',{ascending:false}):{data:[]}]);
+  if(error)throw error;
+  const mgr=can('users.manage'), grant=db.roles.filter(mayGrant), num=myClubs.find(c=>c.id===club)?.number;
+  // nur Links dieses Clubs (über die Rolle), widerrufene nicht mehr zeigen
+  const links=(iv.data||[]).filter(i=>roleById(i.role_id)&&!i.revoked_at);
+  const dead=i=>(i.expires_at&&new Date(i.expires_at)<new Date())||(i.max_uses&&i.uses>=i.max_uses);
+  const linkUrl=c=>here()+'#join='+c;
   const roleCell=u=>{
     if(u.is_owner)return '👑 Besitzer';
     const n=(u.roles||[]).map(r=>roleById(r)?.name).filter(Boolean);
-    const txt=n.length?n.map(x=>`<span class="chip">${esc(x)}</span>`).join(' '):'<span class="warn">⏳ nicht freigegeben</span>';
+    const txt=n.length?n.map(x=>`<span class="chip">${esc(x)}</span>`).join(' '):'<span class="warn">⏳ möchte beitreten</span>';
     if(u.id===me.id)return txt+' <span class="muted">(du)</span>';
     return txt;
   };
-  return {html:`<div class="card"><div class="tw"><table class="users"><thead><tr><th>Name</th><th>Rollen</th><th></th></tr></thead><tbody id="ut">
+  return {html:`${club?`<div class="card"><h3>Neue Mitglieder</h3>
+    <p class="small">${num?`Club-Nummer: <b>${esc(num)}</b> – `:''}${feat('signup')?'Beitritt per Nummer ist <b>an</b> (du gibst frei).'
+      :'Beitritt per Nummer ist <b>aus</b> – nur per Einladungslink.'} <span class="muted">Umschalten: Einstellungen → Zugang.</span></p>
+    ${grant.length?`<form id="invf" class="row" style="align-items:flex-end">
+      <label>Rolle<select name="r">${grant.map(r=>`<option value="${esc(r.id)}">${esc(r.name)}</option>`).join('')}</select></label>
+      <label>Gültig bis <span class="muted">(optional)</span><input type="date" name="exp" min="${today()}"></label>
+      <label>Max. Beitritte <span class="muted">(optional)</span><input type="number" name="mx" min="1" max="10000"></label>
+      <button>Einladungslink erstellen</button></form>
+    <p class="muted small">Wer den Link öffnet, ist sofort Mitglied mit dieser Rolle – nur an die Richtigen schicken.</p>
+    <div id="invl">${links.map(i=>`<div class="item"><div><b>${esc(roleById(i.role_id).name)}</b>
+      ${dead(i)?' <span class="chip">abgelaufen</span>':''}<div class="muted small">erstellt ${esc(fmtDT(i.created_at))} ·
+      ${i.expires_at?'gültig bis '+esc(new Date(i.expires_at).toLocaleDateString('de-DE')):'ohne Ablauf'} ·
+      ${i.uses}${i.max_uses?' / '+i.max_uses:''} Beitritte</div></div>
+      <div class="act">${dead(i)?'':`<button type="button" class="sec" data-copy="${esc(i.code)}" title="Link kopieren" aria-label="Link kopieren">📋</button>`}
+      <button type="button" class="sec" data-revoke="${esc(i.code)}" title="Widerrufen" aria-label="Link widerrufen">✕</button></div></div>`).join('')}</div>`:''}
+    </div>`:''}
+    <div class="card"><div class="tw"><table class="users"><thead><tr><th>Name</th><th>Rollen</th><th></th></tr></thead><tbody id="ut">
     ${users.map(u=>`<tr><td><b>${esc(u.name)}</b>${u.nick?` <span class="muted small">„${esc(u.nick)}“</span>`:''}<div class="muted small">${esc(u.email)}</div></td><td>${roleCell(u)}</td>
-      <td class="act">${!u.is_owner&&u.id!==me.id&&db.roles.some(mayGrant)?`<button class="sec" data-roles="${esc(u.id)}" title="Rollen" aria-label="Rollen von ${esc(u.name)}">🔑</button>`:''}${!u.is_owner||u.id===me.id?`<button class="sec" data-editname="${esc(u.id)}" title="Name ändern" aria-label="Name von ${esc(u.name)} ändern">✏️</button>`:''}${mgr&&!u.is_owner&&u.id!==me.id?`<button class="sec" data-deluser="${esc(u.id)}" data-name="${esc(u.name)}" title="Löschen" aria-label="${esc(u.name)} löschen">🗑</button>`:''}</td></tr>`).join('')}
+      <td class="act">${!u.is_owner&&u.id!==me.id&&db.roles.some(mayGrant)?`<button class="sec" data-roles="${esc(u.id)}" title="Rollen" aria-label="Rollen von ${esc(u.name)}">🔑</button>`:''}${!u.is_owner||u.id===me.id?`<button class="sec" data-editname="${esc(u.id)}" title="Name ändern" aria-label="Name von ${esc(u.name)} ändern">✏️</button>`:''}${!u.is_owner&&!(u.roles||[]).length?`<button class="sec" data-reject="${esc(u.id)}" data-name="${esc(u.name)}" title="Anfrage ablehnen" aria-label="Anfrage von ${esc(u.name)} ablehnen">✕</button>`:''}${mgr&&!u.is_owner&&u.id!==me.id?`<button class="sec" data-deluser="${esc(u.id)}" data-name="${esc(u.name)}" title="Konto löschen (alle Clubs)" aria-label="${esc(u.name)} löschen">🗑</button>`:''}</td></tr>`).join('')}
     </tbody></table></div></div>`,
   init(){
+    const f=$('#invf');
+    if(f)f.onsubmit=async ev=>{ev.preventDefault();const v=Object.fromEntries(new FormData(f));
+      const {data,error}=await sb.rpc('club_invite_create',{r:v.r,exp:v.exp?new Date(v.exp+'T23:59:59').toISOString():null,mx:v.mx?Number(v.mx):null});
+      if(error)return showErr(error.message);
+      await render();await copyLink(linkUrl(data))};
+    const il=$('#invl');
+    if(il)il.onclick=async ev=>{
+      const c=ev.target.closest('button[data-copy]'); if(c)return copyLink(linkUrl(c.dataset.copy));
+      const r=ev.target.closest('button[data-revoke]'); if(!r||!confirm('Link widerrufen? Wer ihn noch hat, kommt damit nicht mehr rein.'))return;
+      const {error}=await sb.rpc('club_invite_revoke',{cd:r.dataset.revoke});error?showErr(error.message):render()};
     $('#ut').onclick=async ev=>{
+      const rj=ev.target.closest('button[data-reject]');
+      if(rj){if(!confirm(`Beitrittsanfrage von ${rj.dataset.name} ablehnen?`))return;
+        const {error}=await sb.from('club_requests').delete().eq('club_id',club).eq('user_id',rj.dataset.reject);
+        return error?showErr(error.message):render()}
       const e=ev.target.closest('button[data-editname]'); if(e)return nameDialog(users.find(u=>u.id===e.dataset.editname));
       const ro=ev.target.closest('button[data-roles]'); if(ro)return rolesDialog(users.find(u=>u.id===ro.dataset.roles));
       const b=ev.target.closest('button[data-deluser]');if(!b)return;
       if(!confirm(`${b.dataset.name} komplett löschen (Login + alle Zusagen)?`))return;
       const {error}=await sb.rpc('admin_delete_user',{uid:b.dataset.deluser});error?showErr(error.message):render()};
   }};
+}
+// Link in die Zwischenablage; geht das nicht (alter Browser, kein https), zum Abschreiben anzeigen
+async function copyLink(u){
+  try{await navigator.clipboard.writeText(u);showErr('Link kopiert: '+u,1)}catch(e){prompt('Link kopieren:',u)}
+}
+// Betreiber: Clubs anlegen – mit Standardrollen; den Admin holt man danach per Einladungslink (Rolle Admin)
+function tabClubs(){
+  return {html:`<div class="card"><h3>Clubs</h3>${myClubs.map(c=>`<div class="item"><div><b>${esc(c.label)}</b>
+      ${c.id===club?' <span class="chip">aktuell</span>':''}<div class="muted small">Nummer ${esc(c.number)}</div></div></div>`).join('')}
+    <form id="cf" class="row" style="align-items:flex-end;margin-top:12px"><label>Neuer Club<input name="n" required maxlength="60"></label>
+      <button>Anlegen</button></form>
+    <p class="muted small">Danach bist du im neuen Club: unter Benutzer einen Einladungslink mit der Rolle Admin erstellen
+      und dem Verantwortlichen schicken.</p></div>`,
+  init(){$('#cf').onsubmit=async ev=>{ev.preventDefault();
+    const {data,error}=await sb.rpc('club_create',{n:ev.target.elements.n.value.trim()});
+    if(error)return showErr(error.message);
+    wantClub=data;location.hash='#admin/users'}}};
 }
 function tabRoles(){
   const n=id=>db.proles.filter(x=>x.role_id===id).length;
