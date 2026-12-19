@@ -288,6 +288,10 @@ const DE={'Invalid login credentials':'E-Mail oder Passwort falsch.',
   'email rate limit exceeded':'Supabase-Mail-Limit erreicht – später nochmal versuchen.'};
 const de=m=>DE[m]||(/duplicate key/.test(m)?'Der Name ist schon vergeben.':m);
 const $=s=>document.querySelector(s), app=$('#app'), who=$('#who'), dlg=$('#dlg'), hint=$('#hint');
+{ // Klick auf den abgedunkelten Rand schließt das Fenster – nur wenn auch dort gedrückt wurde (Markieren aus einem Feld heraus nicht)
+  const out=e=>{const r=dlg.getBoundingClientRect();return e.target===dlg&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)};
+  let down=false; dlg.addEventListener('pointerdown',e=>down=out(e)); dlg.addEventListener('click',e=>{if(down&&out(e))dlg.close();down=false});
+}
 const hits=(text,q)=>{const t=String(text).toLowerCase();
   return q.toLowerCase().split(/\s+/).filter(Boolean).every(w=>t.includes(w))};
 {const T='Grillfest im Sommer am See';
@@ -734,13 +738,20 @@ function viewClubPick(){
     `<button type="button" class="sec" data-club="${esc(c.id)}">${c.logo?`<img src="${esc(c.logo)}" alt="">`:''}<span>${esc(c.label)}</span></button>`).join('')}</div></div>`;
   app.querySelectorAll('[data-club]').forEach(b=>b.onclick=()=>{club=b.dataset.club;render()});
 }
+// Rückfrage im App-Fenster statt confirm()/alert() des Browsers; true = bestätigt (ohne ok: nur Hinweis)
+function ask(html,ok){
+  return new Promise(res=>{
+    dlg.innerHTML=`<form method="dialog">${html}<div class="row end" style="margin-top:12px">${ok?`<button value="" class="sec">Abbrechen</button>`:''}
+      <button value="ok">${ok||'OK'}</button></div></form>`;
+    dlg.returnValue=''; dlg.addEventListener('close',()=>res(dlg.returnValue==='ok'),{once:true}); dlg.showModal()});
+}
 // Einladungslink einlösen: erst zeigen, wohin es geht
 async function joinClub(code){
   const {data,error}=await sb.rpc('club_invite_info',{cd:code}), i=data?.[0];
-  if(error||!i){alert('Dieser Einladungslink gilt nicht (mehr).');return null}
-  if(!confirm(`Dem Club „${i.club}“ beitreten (als ${i.role})?`))return null;
+  if(error||!i){await ask('<h3>Einladungslink</h3><p>Dieser Einladungslink gilt nicht (mehr).</p>');return null}
+  if(!await ask(`<h3>Einladung</h3><p>Dem Club <b>„${esc(i.club)}“</b> beitreten (als ${esc(i.role)})?</p>`,'Beitreten'))return null;
   const r=await sb.rpc('club_join',{cd:code});
-  if(r.error){alert(de(r.error.message));return null}
+  if(r.error){await ask(`<h3>Einladung</h3><p>${esc(de(r.error.message))}</p>`);return null}
   return r.data;
 }
 async function viewNoClub(){
@@ -761,7 +772,7 @@ async function viewNoClub(){
 // ---------- Zwei-Faktor-Anmeldung ----------
 // Supabase prüft den Code; die DB-Regeln sehen die erreichte Stufe im Token (aal1 / aal2).
 const factors=async()=>((await sb.auth.mfa.listFactors()).data?.totp||[]).filter(f=>f.status==='verified');
-const NEED_DB=40;   // bei jeder neuen Migration hier UND in der Migration hochzählen
+const NEED_DB=41;   // bei jeder neuen Migration hier UND in der Migration hochzählen
 let dbState={v:null,ok:true,missing:[]};
 async function checkDb(){
   // db_check() legt pruefen.sql an und nennt jede fehlende Datei einzeln – genauer als die Versionsnummer,
@@ -2121,7 +2132,7 @@ async function tabUsers(){
 // Nachricht an den Betreiber (v40): landet nur bei ihm (Liste unter Verwaltung → Clubs + Glocke)
 function opMsgDialog(){
   openDialog(`<h3>Nachricht an den Betreiber</h3>
-    <p class="muted small">Für Fragen, Probleme oder Wünsche rund um die App. Er sieht deinen Namen, deine E-Mail-Adresse und den Club ${esc(clubLabel)} und antwortet dir per E-Mail.</p>
+    <p class="muted small">Für Fragen, Probleme oder Wünsche rund um die App. Er sieht deinen Namen, deine E-Mail-Adresse und den Club „${esc(clubLabel(club))}“ und antwortet dir per E-Mail.</p>
     <label>Nachricht<textarea name="t" required maxlength="2000" rows="6"></textarea></label>`,
     async fd=>{const {error}=await sb.rpc('operator_message_send',{c:club,t:fd.get('t')});
       if(error)return error.message; showErr('Nachricht gesendet.',1)});
@@ -2133,15 +2144,21 @@ async function copyLink(u){
 }
 // Betreiber: Clubs anlegen – mit Standardrollen; den Admin holt man danach per Einladungslink (Rolle Admin)
 async function tabClubs(){
-  const {data:msgs,error}=await sb.from('operator_messages').select('*').order('created_at',{ascending:false});
-  if(error)throw error;
+  const [{data:msgs,error},{data:blk,error:e2}]=await Promise.all([sb.from('operator_messages').select('*').order('created_at',{ascending:false}),
+    sb.from('operator_blocks').select('*').order('created_at')]);
+  if(error||e2)throw error||e2;
+  const blocked=id=>blk.some(x=>x.user_id===id);
   const cl=id=>myClubs.find(c=>c.id===id)?.label||'(Club gelöscht)';
   return {html:`<div class="card"><h3>✉️ Nachrichten an dich</h3><div id="opm">${msgs.map(m=>`<div class="item"><div>
       <b>${esc(m.from_name)}</b> <span class="muted small">· ${esc(cl(m.club_id))} · ${esc(fmtDT(m.created_at))}</span>
       ${m.from_email?`<div class="small"><a href="mailto:${esc(m.from_email)}?subject=${encodeURIComponent('ClubFunk: Deine Nachricht')}">${esc(m.from_email)}</a></div>`:''}
       <p class="desc" style="margin:6px 0 0">${esc(m.body)}</p></div>
-      <div class="act"><button type="button" class="sec" data-opdel="${esc(m.id)}" title="Löschen" aria-label="Nachricht löschen">🗑</button></div></div>`).join('')
-      ||'<p class="muted">Keine Nachrichten.</p>'}</div></div>
+      <div class="act">${m.from_user&&!blocked(m.from_user)?`<button type="button" class="sec" data-opblock="${esc(m.from_user)}" data-name="${esc(m.from_name)}" title="Absender sperren" aria-label="${esc(m.from_name)} sperren">🚫</button>`:''}
+        <button type="button" class="sec" data-opdel="${esc(m.id)}" title="Löschen" aria-label="Nachricht löschen">🗑</button></div></div>`).join('')
+      ||'<p class="muted">Keine Nachrichten.</p>'}
+      ${blk.length?`<h4>🚫 Gesperrt</h4><p class="muted small" style="margin:0 0 4px">Können dir keine Nachrichten mehr schicken und bekommen beim Versuch einen Hinweis.</p>
+        ${blk.map(x=>`<div class="item"><div>${esc(x.name||'?')} <span class="muted small">seit ${esc(fmtDT(x.created_at))}</span></div>
+        <div class="act"><button type="button" class="sec" data-opunblock="${esc(x.user_id)}">Entsperren</button></div></div>`).join('')}`:''}</div></div>
     <div class="card"><h3>Clubs</h3>${myClubs.map(c=>`<div class="item"><div><b>${esc(c.label)}</b>
       ${c.id===club?' <span class="chip">aktuell</span>':''}<div class="muted small">Nummer ${esc(c.number)}</div></div></div>`).join('')}
     <form id="cf" class="row" style="align-items:flex-end;margin-top:12px"><label>Neuer Club <span class="muted">(eindeutig, z. B. „TSG Salach Badminton")</span><input name="n" required maxlength="60"></label>
@@ -2149,7 +2166,13 @@ async function tabClubs(){
     <p class="muted small">Danach bist du im neuen Club: unter Benutzer einen Einladungslink mit der Rolle Admin erstellen
       und dem Verantwortlichen schicken.</p></div>`,
   init(){
-    $('#opm').onclick=async ev=>{const b=ev.target.closest('button[data-opdel]'); if(!b||!confirm('Nachricht löschen?'))return;
+    $('#opm').onclick=async ev=>{
+      const bl=ev.target.closest('button[data-opblock]');
+      if(bl){if(!confirm(`${bl.dataset.name} sperren? Er/sie kann dir dann keine Nachrichten mehr schicken.`))return;
+        const {error}=await sb.from('operator_blocks').insert({user_id:bl.dataset.opblock,name:bl.dataset.name}); return error?showErr(error.message):render()}
+      const ub=ev.target.closest('button[data-opunblock]');
+      if(ub){const {error}=await sb.from('operator_blocks').delete().eq('user_id',ub.dataset.opunblock); return error?showErr(error.message):render()}
+      const b=ev.target.closest('button[data-opdel]'); if(!b||!confirm('Nachricht löschen?'))return;
       const {error}=await sb.from('operator_messages').delete().eq('id',b.dataset.opdel); error?showErr(error.message):render()};
     $('#cf').onsubmit=async ev=>{ev.preventDefault();
     const {data,error}=await sb.rpc('club_create',{n:ev.target.elements.n.value.trim()});
