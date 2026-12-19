@@ -509,9 +509,11 @@ async function useManifest(){
 }
 async function loadBrand(){
   const [{data},v]=await Promise.all([byClub(sb.from('app_settings').select('*')).maybeSingle(),sb.rpc('db_version')]);
-  if(data)brand={...data,dbv:v.data};
+  brand=data?{...data,dbv:v.data}:{...BRAND_DEF,dbv:v.data};   // nichts lesbar (abgemeldet) → ClubFunk
   applyBrand();
 }
+// Login, Club-Auswahl, „kein Club": immer ClubFunk, nie das Aussehen des zuletzt besuchten Clubs
+function neutralBrand(){if(brand.club_id||brand.name!==BRAND_DEF.name){brand={...BRAND_DEF,dbv:brand.dbv};applyBrand()}}
 function drawNav(){
   const tab=(h,l)=>`<a href="#${h}" class="${curView===h?'on':''}">${l}</a>`, u=unread();
   const neu=can('ideas.manage')?db.ideas.filter(i=>i.status==='neu').length:0;
@@ -724,7 +726,7 @@ async function logout(){loginMsg='';hint.innerHTML='';
 function switchClub(){club=null;if(location.hash)history.replaceState(null,'',location.pathname+location.search);render()}
 const logoutBtn=()=>`<button class="sec icon" onclick="logout()" title="Abmelden" aria-label="Abmelden">🚪</button>`;
 function viewClubPick(){
-  who.innerHTML=logoutBtn();$('#nav').innerHTML='';hint.innerHTML='';
+  neutralBrand();who.innerHTML=logoutBtn();$('#nav').innerHTML='';hint.innerHTML='';
   app.innerHTML=`<div class="card narrow"><h2>Club wählen</h2><div class="clubpick">${myClubs.map(c=>
     `<button type="button" class="sec" data-club="${esc(c.id)}">${c.logo?`<img src="${esc(c.logo)}" alt="">`:''}<span>${esc(c.label)}</span></button>`).join('')}</div></div>`;
   app.querySelectorAll('[data-club]').forEach(b=>b.onclick=()=>{club=b.dataset.club;render()});
@@ -739,7 +741,7 @@ async function joinClub(code){
   return r.data;
 }
 async function viewNoClub(){
-  who.innerHTML=logoutBtn();$('#nav').innerHTML='';hint.innerHTML='';
+  neutralBrand();who.innerHTML=logoutBtn();$('#nav').innerHTML='';hint.innerHTML='';
   const {data:rq}=await sb.from('club_requests').select('club_id').eq('user_id',me.id);
   app.innerHTML=`<form id="f" class="card narrow"><h2>Noch in keinem Club</h2>
     <p>${rq?.length?'⏳ Deine Beitrittsanfrage läuft – ein Admin des Clubs muss dich freigeben. Danach die Seite neu laden.'
@@ -1000,6 +1002,7 @@ async function accountDialog(){
 async function viewLogin(mode='login'){
   const T={login:'Anmelden',reg:'Registrieren',reset:'Passwort vergessen'};
   // Einladungslink offen? Dann zeigen, wohin er führt (der Code ist das Geheimnis, Infos gibt es auch ohne Anmeldung)
+  neutralBrand();
   const jc=store('joinCode'), inv=jc?(await sb.rpc('club_invite_info',{cd:jc})).data?.[0]:null;
   app.innerHTML=`<form id="f" class="card narrow" style="margin-top:6vh">
     <div style="text-align:center;margin-bottom:6px">${!brand.logo_url&&brand.name===BRAND_DEF.name
@@ -1861,7 +1864,8 @@ function tabSettings(){
     <p class="muted small">Abgeschaltetes verschwindet aus der Oberfläche. Bereits angelegte Daten bleiben erhalten.
       Du siehst nur die Bereiche, für die deine Rolle das Recht hat.</p>
     ${sec('settings.look','🎨 Aussehen',`
-    <p class="muted small">Gilt für alle – im Kopf, im Browser-Tab und auf der Login-Seite.</p>
+    <p class="muted small">Gilt für alle in diesem Club – im Kopf, im Browser-Tab und bei der Club-Auswahl. Bitte eindeutig
+      und zuordenbar, z. B. „TSG Salach Badminton" statt nur „Badminton": wer in mehreren Clubs ist, muss den richtigen erkennen.</p>
     <label>Name<input name="name" required maxlength="40" value="${esc(brand.name)}"></label>${rs('name')}
     <label>Logo (PNG/JPG/SVG, max. 400 KB)<input type="file" name="logo" accept="image/*"></label>${rs('logo')}
     <p class="muted small" style="margin:6px 0 0">Name und Logo sind auch Name und Symbol der App auf dem Handy (aus dem Logo
@@ -2092,7 +2096,7 @@ async function copyLink(u){
 function tabClubs(){
   return {html:`<div class="card"><h3>Clubs</h3>${myClubs.map(c=>`<div class="item"><div><b>${esc(c.label)}</b>
       ${c.id===club?' <span class="chip">aktuell</span>':''}<div class="muted small">Nummer ${esc(c.number)}</div></div></div>`).join('')}
-    <form id="cf" class="row" style="align-items:flex-end;margin-top:12px"><label>Neuer Club<input name="n" required maxlength="60"></label>
+    <form id="cf" class="row" style="align-items:flex-end;margin-top:12px"><label>Neuer Club <span class="muted">(eindeutig, z. B. „TSG Salach Badminton")</span><input name="n" required maxlength="60"></label>
       <button>Anlegen</button></form>
     <p class="muted small">Danach bist du im neuen Club: unter Benutzer einen Einladungslink mit der Rolle Admin erstellen
       und dem Verantwortlichen schicken.</p></div>`,
@@ -2196,8 +2200,8 @@ if(SUPABASE_URL.includes('DEIN-PROJEKT'))
   app.innerHTML='<div class="card narrow"><h2>Noch nicht eingerichtet</h2><p>Oben im Script <code>SUPABASE_URL</code> und <code>SUPABASE_KEY</code> eintragen – siehe README.md.</p></div>';
 else{
   sb=supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
-  // Callback nicht awaiten (supabase-js Deadlock-Hinweis) → render entkoppelt
-  loadBrand();
+  // Callback nicht awaiten (supabase-js Deadlock-Hinweis) → render entkoppelt.
+  // Aussehen lädt render() erst, wenn der Club feststeht – vorher (Login, Auswahl) gilt ClubFunk
   sb.auth.onAuthStateChange(ev=>{if(ev==='PASSWORD_RECOVERY')recovery=true;setTimeout(render)});
   addEventListener('hashchange',()=>{app.onclick=null;render()});
 }
