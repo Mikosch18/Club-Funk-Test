@@ -6,6 +6,7 @@
 <title>ClubFunk</title>
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-title" content="ClubFunk">
 <script>
 // Modus/Theme sofort setzen (vor dem ersten Zeichnen), Werte aus dem letzten Besuch
 (function(){try{
@@ -227,6 +228,7 @@ th{font-size:12px;color:var(--muted);font-weight:650;text-transform:uppercase;le
 td select{margin:0;min-width:140px}
 .desc{white-space:pre-wrap;margin:12px 0 0}
 .check{display:flex;gap:8px;align-items:center;margin:0}.check input{width:auto;margin:0}
+.ctag{color:var(--acc)}
 .nbadge{display:inline-block;min-width:18px;text-align:center;background:var(--danger);color:#fff;border-radius:999px;padding:0 5px;font-size:11px;font-weight:700;vertical-align:1px}
 .logo{height:26px;width:auto;max-width:120px;border-radius:7px;object-fit:contain}
 .post{border-left:3px solid transparent}.post.unread{border-left-color:var(--acc)}
@@ -277,8 +279,6 @@ const PERM_GROUPS=[
   ['Vorschläge',{'ideas.manage':'Vorschläge bearbeiten (Stand setzen, antworten)'}],
   ['Verwaltung',{'users.approve':'Registrierungen freigeben','users.manage':'Benutzer & Rollen verwalten (≈ Admin)',
     'groups.manage':'Gruppen verwalten','log.view':'Log ansehen'}],
-  ['Backup',{'backup.export':'Backup herunterladen (enthält auch anonyme Stimmen und Einreicher)',
-    'backup.import':'Backup einspielen (überschreibt alles, auch Rollen und Rechte ≈ volle Kontrolle)'}],
   ['Einstellungen',{'settings.look':'Aussehen','settings.events':'Termine & Termin-Arten','settings.board':'Pinnwand',
     'settings.ideas':'Vorschläge','settings.notify':'Benachrichtigungen','settings.access':'Zugang & Namen'}]];
 const SET_PERMS=Object.keys(PERM_GROUPS[PERM_GROUPS.length-1][1]);
@@ -471,7 +471,7 @@ function invitedIds(evId){
   for(const i of inv.filter(x=>x.exclude))ids.delete(i.user_id);   // ausgenommen schlägt Gruppe
   return [...ids].filter(id=>userById(id));   // nur freigegebene Personen
 }
-const isAdminArea=()=>['users.approve','users.manage','groups.manage','log.view',...SET_PERMS].some(can);   // Backup: nur Betreiber (v37)
+const isAdminArea=()=>['users.approve','users.manage','groups.manage','log.view',...SET_PERMS].some(can);   // Inhaber/Support: can() ist immer wahr
 const canEditPost=p=>can('users.manage')||(p.created_by===me.id&&can('posts.create'));
 const isRead=id=>db.reads.some(r=>r.post_id===id&&r.user_id===me.id);
 const unread=()=>feat('board')?db.posts.filter(p=>!isRead(p.id)).length:0;
@@ -497,15 +497,7 @@ function applyBrand(){
   d.style.setProperty('--bgveil',bg?'linear-gradient(color-mix(in srgb,var(--bg) 62%,transparent),color-mix(in srgb,var(--bg) 62%,transparent))':'none');
   store('theme',THEMES[brand.theme]?brand.theme:'glass'); store('accent',brand.accent||'#4f46e5');
   store('accentFg',fg); store('bg',bg||'');
-  // Das Manifest ist eine echte Datei (manifest.json) – ein zur Laufzeit erzeugtes reicht für Push auf dem
-  // iPhone nicht. Name und Symbol auf dem Home-Bildschirm nimmt iOS aber aus diesen beiden, die bleiben dynamisch.
-  // Android liest beides nur aus dem Manifest → mit eigenem Namen/Symbol das aus der Datenbank (useManifest).
-  const icon=httpsUrl(brand.icon_url)||httpsUrl(brand.logo_url);
-  if(!isIOS()&&(brand.icon_url||brand.name!==BRAND_DEF.name))useManifest();
-  $('link[rel="apple-touch-icon"]').href=icon||'icon-192.png';
-  let an=document.querySelector('meta[name="apple-mobile-web-app-title"]');
-  if(!an){an=document.createElement('meta');an.name='apple-mobile-web-app-title';document.head.append(an)}
-  an.content=brand.name;
+  // Auf dem Home-Bildschirm heißt die App immer ClubFunk (manifest.json + <head>) – ein Symbol für alle Clubs (v43)
   let tc=document.querySelector('meta[name=theme-color]');
   if(!tc){tc=document.createElement('meta');tc.name='theme-color';document.head.append(tc)}
   tc.content=acc;
@@ -513,14 +505,6 @@ function applyBrand(){
   let l=document.querySelector('link[rel=icon]');
   if(!l){l=document.createElement('link');l.rel='icon';document.head.append(l)}
   l.href=brand.logo_url||'logo.svg';
-}
-// Manifest aus den Einstellungen (app_manifest, Migration 021). Erst prüfen, dann umschalten – fehlt die Funktion
-// oder nimmt Supabase den Schlüssel in der Adresse nicht an, bleibt manifest.json und die App installierbar.
-async function useManifest(){
-  const l=$('link[rel=manifest]'), u=`${SUPABASE_URL}/rest/v1/rpc/app_manifest?u=${encodeURIComponent(new URL('./',location.href).href)}`
-    +`&apikey=${encodeURIComponent(SUPABASE_KEY)}`;
-  if(l.href===u)return;
-  try{const r=await fetch(u); if(r.ok&&(await r.json())?.name)l.href=u}catch(e){}
 }
 async function loadBrand(){
   const [{data},v]=await Promise.all([byClub(sb.from('app_settings').select('*')).maybeSingle(),sb.rpc('db_version')]);
@@ -578,7 +562,7 @@ async function bellDialog(){
     list.splice(0,list.length,...(id==null?[]:list.filter(x=>x.id!==id))); draw(); drawBell()};
   const draw=()=>{
     dlg.innerHTML=`<h3>🔔 Benachrichtigungen</h3>${list.length?`<ul class="inbox">${list.map(n=>`<li class="${n.read_at?'':'new'}">
-      <a href="${/^#[\w\/-]*$/.test(n.url||'')?esc(n.url):'#'}" data-open="${esc(n.id)}">${myClubs.length>1&&clubLabel(n.club_id)?`<div class="muted small">${esc(clubLabel(n.club_id))}</div>`:''}<b>${esc(n.title)}</b>${n.body?`<div class="small">${esc(n.body)}</div>`:''}
+      <a href="${/^#[\w\/-]*$/.test(n.url||'')?esc(n.url):'#'}" data-open="${esc(n.id)}"><b>${myClubs.length>1&&clubLabel(n.club_id)?`<span class="ctag">[${esc(clubLabel(n.club_id))}]</span> `:''}${esc(n.title)}</b>${n.body?`<div class="small">${esc(n.body)}</div>`:''}
       <div class="muted small">${esc(fmtDT(n.created_at))}</div></a>
       ${v30?`<button type="button" class="sec small" data-del="${esc(n.id)}" title="Löschen" aria-label="Löschen">✕</button>`:''}</li>`).join('')}</ul>`
       :'<p class="muted">Keine Benachrichtigungen.</p>'}
@@ -806,7 +790,7 @@ async function viewNoClub(){
 // ---------- Zwei-Faktor-Anmeldung ----------
 // Supabase prüft den Code; die DB-Regeln sehen die erreichte Stufe im Token (aal1 / aal2).
 const factors=async()=>((await sb.auth.mfa.listFactors()).data?.totp||[]).filter(f=>f.status==='verified');
-const NEED_DB=42;   // bei jeder neuen Migration hier UND in der Migration hochzählen
+const NEED_DB=43;   // bei jeder neuen Migration hier UND in der Migration hochzählen
 let dbState={v:null,ok:true,missing:[]};
 async function checkDb(){
   // db_check() legt pruefen.sql an und nennt jede fehlende Datei einzeln – genauer als die Versionsnummer,
@@ -1916,19 +1900,6 @@ async function pickImage(f,name,maxKB,current){
   if(up.error)return {err:up.error.message};
   return {url:sb.storage.from('branding').getPublicUrl(path).data.publicUrl};
 }
-// App-Symbol fürs Manifest: PNG 512 × 512, Logo mittig auf Weiß und 60 % groß – so bleibt es in der runden
-// Schutzzone, die Android ausschneidet ("maskable"). null, wenn der Browser das Bild nicht zeichnen kann.
-async function makeIcon(file){
-  let img;
-  try{img=await new Promise((res,rej)=>{const i=new Image();i.onload=()=>res(i);i.onerror=rej;i.src=URL.createObjectURL(file)})}
-  catch(e){return null}
-  const w=img.naturalWidth, h=img.naturalHeight, c=document.createElement('canvas'), x=c.getContext('2d');
-  if(!w||!h){URL.revokeObjectURL(img.src);return null}   // z. B. SVG ohne Größenangabe
-  c.width=c.height=512; x.fillStyle='#fff'; x.fillRect(0,0,512,512);
-  const k=307/Math.max(w,h); x.drawImage(img,(512-w*k)/2,(512-h*k)/2,w*k,h*k);
-  URL.revokeObjectURL(img.src);
-  return new Promise(res=>c.toBlob(res,'image/png'));
-}
 // „↺ Standard": setzt nur das Formular zurück, gespeichert wird wie sonst mit „Speichern"
 const rs=(k,t='↺ Standard')=>`<button type="button" class="sec small reset" data-reset="${k}">${t}</button>`;
 function tabSettings(){
@@ -2013,15 +1984,6 @@ function tabSettings(){
         if(can('settings.look')){
           const L=await pickImage(f,'logo',400,brand.logo_url); if(L.err)return err(L.err);
           const B=await pickImage(f,'bg',1500,brand.bg_url);    if(B.err)return err(B.err);
-          if('icon_url' in brand){   // Spalte ab Migration 021; neues Logo → neues App-Symbol, ohne Logo Standard-Symbol
-            let icon=brand.icon_url;
-            if(L.url!==brand.logo_url){icon=null;
-              const bl=L.url&&await makeIcon(f.elements.logo.files[0]);
-              if(bl){const path=clubPath(`icon-${Date.now()}.png`), up=await sb.storage.from('branding').upload(path,bl,{contentType:'image/png'});
-                if(up.error)return err(up.error.message);
-                icon=sb.storage.from('branding').getPublicUrl(path).data.publicUrl}}
-            row.icon_url=icon;
-          }
           Object.assign(row,{name:f.elements.name.value.trim(),logo_url:L.url,bg_url:B.url,
             theme:f.elements.theme.value,accent:f.elements.accent.value});
         }
@@ -2039,40 +2001,52 @@ function tabSettings(){
   }};
 }
 
-function tabBackup(){
+// Backup: im Betreiber-Bereich das Komplett-Backup, in der Verwaltung das des aktuellen Clubs (Inhaber/Support, v43)
+function tabBackup(inClub){
+  const nm=inClub?'Club-Backup':'Komplett-Backup';
   return {html:`<div class="card narrow" style="margin:0">
-    ${me.is_owner?`<h3>💾 Backup herunterladen</h3>
-      <p class="muted small">Alle Daten der App als Datei – auch anonyme Stimmen und wer anonyme Vorschläge eingereicht hat.
+    <h3>💾 ${nm} herunterladen</h3>
+      <p class="muted small">${inClub?`Alle Daten des Clubs „${esc(clubLabel(club))}“ als Datei`:'Alle Daten der App (alle Clubs) als Datei'}
+        – auch anonyme Stimmen und wer anonyme Vorschläge eingereicht hat.
         <b>Die Datei vertraulich aufbewahren.</b> Nicht enthalten: Logins und Passwörter, Bilddateien, Mail-/Push-Zugangsdaten.
         Das Herunterladen steht im Log.</p>
-      <button type="button" id="bkdown">Backup herunterladen</button>`:''}
-    ${me.is_owner?`<h3 style="margin-top:18px">📥 Backup einspielen</h3>
-      <p class="muted small"><b>Überschreibt alles</b> mit dem Stand aus der Datei: Termine, Zusagen, Beiträge, Umfragen, Vorschläge,
-        Gruppen, Rollen und Rechte, Termin-Arten, Einstellungen und Log. Konten, die es seitdem nicht mehr gibt, kommen nicht zurück –
-        ihre Zusagen und Stimmen fehlen dann. Geht nur mit einem Backup vom gleichen Datenbank-Stand.</p>
+      <button type="button" id="bkdown">${nm} herunterladen</button>
+    <h3 style="margin-top:18px">📥 ${nm} einspielen</h3>
+      ${inClub?`<p class="muted small"><b>Überschreibt alle Inhalte dieses Clubs</b> mit dem Stand aus der Datei: Termine, Zusagen,
+        Beiträge, Umfragen, Vorschläge, Gruppen, Rollen und Rechte, Termin-Arten, Einstellungen, Spitznamen.
+        Bleibt wie es ist: Club-Inhaber, Club-Nummer, Support-Zugang, Einladungslinks und das Log.
+        Rollen bekommen nur Personen zurück, die jetzt noch im Club sind. Wer seit dem Backup dazukam, steht danach unter
+        „möchte beitreten“ und muss neu freigegeben werden. Geht nur mit einem Backup dieses Clubs vom
+        gleichen Datenbank-Stand.</p>`
+      :`<p class="muted small"><b>Überschreibt alles</b> mit dem Stand aus der Datei: alle Clubs, Termine, Zusagen, Beiträge, Umfragen,
+        Vorschläge, Gruppen, Rollen und Rechte, Termin-Arten, Einstellungen und Log. Konten, die es seitdem nicht mehr gibt, kommen
+        nicht zurück – ihre Zusagen und Stimmen fehlen dann. Geht nur mit einem Komplett-Backup vom gleichen Datenbank-Stand.</p>`}
       <div class="row"><input type="file" id="bkfile" accept=".json,application/json" style="flex:1">
-        <button type="button" class="danger" id="bkup">Einspielen</button></div>`:''}
+        <button type="button" class="danger" id="bkup">Einspielen</button></div>
     <p id="bkmsg" class="muted small"></p></div>`,
   init(){
     const msg=(t,ok)=>{const m=$('#bkmsg');m.textContent=de(t);m.className=ok?'ok':'err'};
     const d=$('#bkdown');
-    if(d)d.onclick=async()=>{d.disabled=true;
-      const {data,error}=await sb.rpc('backup_export'); d.disabled=false;
+    d.onclick=async()=>{d.disabled=true;
+      const {data,error}=await (inClub?sb.rpc('backup_club_export',{c:club}):sb.rpc('backup_export')); d.disabled=false;
       if(error)return msg(error.message);
       const a=document.createElement('a');
       a.href=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}));
-      a.download=(brand.name+'-backup-'+today()).replace(/[^\wäöüÄÖÜß-]+/g,'_')+'.json';
+      a.download=((inClub?clubLabel(club)+'-club':'ClubFunk-komplett')+'-backup-'+today()).replace(/[^\wäöüÄÖÜß-]+/g,'_')+'.json';
       a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),1000);
-      msg('Backup heruntergeladen.',1)};
+      msg(nm+' heruntergeladen.',1)};
     const u=$('#bkup');
-    if(u)u.onclick=async()=>{const f=$('#bkfile').files[0];
+    u.onclick=async()=>{const f=$('#bkfile').files[0];
       if(!f)return msg('Bitte zuerst die Backup-Datei wählen.');
       let b; try{b=JSON.parse(await f.text())}catch(e){return msg('Die Datei ist kein gültiges Backup.')}
       if(b?.app!=='eventplaner')return msg('Das ist keine Backup-Datei dieser App.');
-      if(!await yes(`Backup vom ${fmtDT(b.created_at)} einspielen?\n\nAlles Aktuelle wird überschrieben – auch Rollen und Rechte. `
+      if(inClub&&b.kind!=='club')return msg('Das ist ein Komplett-Backup – einspielen kann es nur der Betreiber im Betreiber-Bereich.');
+      if(!inClub&&b.kind==='club')return msg('Das ist ein Club-Backup – einspielen im Club unter Verwaltung → Backup.');
+      if(inClub&&b.club!==club)return msg(`Das Backup gehört zu einem anderen Club (${b.club_name||'?'}). Einspielen geht nur in denselben Club.`);
+      if(!await yes(`${nm} vom ${fmtDT(b.created_at)} einspielen?\n\n${inClub?'Alle Inhalte dieses Clubs werden':'Alles Aktuelle wird'} überschrieben – auch Rollen und Rechte. `
         +'Das lässt sich nicht rückgängig machen. Vorher am besten selbst ein Backup herunterladen.','Einspielen'))return;
       u.disabled=true;
-      const {data,error}=await sb.rpc('backup_import',{b}); u.disabled=false;
+      const {data,error}=await (inClub?sb.rpc('backup_club_import',{c:club,b}):sb.rpc('backup_import',{b})); u.disabled=false;
       if(error)return msg(error.message);
       await say(`Backup eingespielt (${data} Einträge).`);
       await loadBrand(); render()};
@@ -2083,9 +2057,9 @@ async function viewAdmin(tab){
   const TABS=[['users','Benutzer',can('users.approve')||can('users.manage')],['roles','Rollen',can('users.manage')],
     ['groups','Gruppen',can('groups.manage')],['types','Termin-Arten',can('settings.events')],
     ['settings','Einstellungen',SET_PERMS.some(can)],
-    ['log','Log',can('log.view')]].filter(x=>x[2]);
+    ['log','Log',can('log.view')],['backup','Backup',allRights()]].filter(x=>x[2]);
   if(!TABS.some(x=>x[0]===tab))tab=TABS[0][0];
-  const body=await {users:tabUsers,roles:tabRoles,groups:tabGroups,types:tabTypes,settings:tabSettings,log:tabLog}[tab]();
+  const body=await {users:tabUsers,roles:tabRoles,groups:tabGroups,types:tabTypes,settings:tabSettings,log:tabLog,backup:()=>tabBackup(true)}[tab]();
   app.innerHTML=`<div class="head"><h2>Verwaltung</h2></div><nav class="subnav">${TABS.map(([k,l])=>`<a href="#admin/${k}" class="${k===tab?'on':''}">${l}</a>`).join('')}</nav>
     <p class="err" id="err"></p>${body.html}`;
   body.init?.();
