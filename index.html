@@ -1941,7 +1941,7 @@ function tabSettings(){
       Du siehst nur die Bereiche, für die deine Rolle das Recht hat.</p>
     ${sec('settings.look','🎨 Aussehen',`
     <p class="muted small">Gilt für alle in diesem Club – im Kopf, im Browser-Tab und bei der Club-Auswahl. Bitte eindeutig
-      und zuordenbar, z. B. „TSG Salach Badminton" statt nur „Badminton": wer in mehreren Clubs ist, muss den richtigen erkennen.</p>
+      und zuordenbar: wer in mehreren Clubs ist, muss den richtigen erkennen.</p>
     <label>Name<input name="name" required maxlength="40" value="${esc(brand.name)}"></label>${rs('name')}
     <label>Logo (PNG/JPG/SVG, max. 400 KB)<input type="file" name="logo" accept="image/*"></label>${rs('logo')}
     <p class="muted small" style="margin:6px 0 0">Name und Logo sind auch Name und Symbol der App auf dem Handy (aus dem Logo
@@ -2244,7 +2244,7 @@ async function tabClubs(){
         <button type="button" class="sec" data-setowner="${esc(c.id)}" data-name="${esc(c.name)}" title="Club-Inhaber ändern" aria-label="Inhaber von ${esc(c.name)} ändern">👑</button></div></div>`).join('')
       ||'<p class="muted">Noch keine Clubs.</p>'}</div>
     <form id="cf" style="margin-top:12px"><div class="row" style="align-items:flex-end">
-      <label>Neuer Club <span class="muted">(eindeutig, z. B. „TSG Salach Badminton")</span><input name="n" required maxlength="60"></label>
+      <label>Neuer Club <span class="muted">(eindeutig)</span><input name="n" required maxlength="60"></label>
       <label>E-Mail des Club-Inhabers<input type="email" name="em" required maxlength="200"></label>
       <button>Anlegen</button></div></form>
     <p class="muted small">Gibt es zur Adresse schon ein Konto, ist die Person sofort Club-Inhaber. Sonst bekommst du einen Link
