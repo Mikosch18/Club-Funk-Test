@@ -261,6 +261,7 @@ td select{margin:0;min-width:140px}
 <header><div class="hbar"><a class="brand" href="#board"><img class="logo" src="logo.svg" alt="">ClubFunk</a><nav class="main" id="nav"></nav><button id="mode" type="button" title="Hell / Dunkel / Automatisch"></button><div id="who" class="who"></div></div></header>
 <div id="hint"></div><main id="app"></main>
 <dialog id="dlg"></dialog>
+<dialog id="askd"></dialog>
 <script>
 // ==== KONFIGURATION (öffentliche Werte – Schutz läuft über RLS in schema.sql/migrations) ====
 const SUPABASE_URL='https://xcioxzgcanjlphdalnfb.supabase.co';
@@ -287,17 +288,18 @@ const DE={'Invalid login credentials':'E-Mail oder Passwort falsch.',
   'User already registered':'Diese E-Mail ist schon registriert.',
   'email rate limit exceeded':'Supabase-Mail-Limit erreicht – später nochmal versuchen.'};
 const de=m=>DE[m]||(/duplicate key/.test(m)?'Der Name ist schon vergeben.':m);
-const $=s=>document.querySelector(s), app=$('#app'), who=$('#who'), dlg=$('#dlg'), hint=$('#hint');
-{ // Klick auf den abgedunkelten Rand schließt das Fenster – nur wenn auch dort gedrückt wurde (Markieren aus einem Feld heraus nicht)
-  const out=e=>{const r=dlg.getBoundingClientRect();return e.target===dlg&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)};
-  let down=false; dlg.addEventListener('pointerdown',e=>down=out(e)); dlg.addEventListener('click',e=>{if(down&&out(e))dlg.close();down=false});
+const $=s=>document.querySelector(s), app=$('#app'), who=$('#who'), dlg=$('#dlg'), askd=$('#askd'), hint=$('#hint');
+// Klick auf den abgedunkelten Rand schließt das Fenster – nur wenn auch dort gedrückt wurde (Markieren aus einem Feld heraus nicht)
+for(const d of [dlg,askd]){
+  const out=e=>{const r=d.getBoundingClientRect();return e.target===d&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)};
+  let down=false; d.addEventListener('pointerdown',e=>down=out(e)); d.addEventListener('click',e=>{if(down&&out(e))d.close();down=false});
 }
 const hits=(text,q)=>{const t=String(text).toLowerCase();
   return q.toLowerCase().split(/\s+/).filter(Boolean).every(w=>t.includes(w))};
 {const T='Grillfest im Sommer am See';
  console.assert(hits(T,'grill see')&&hits(T,'')&&!hits(T,'grill winter'),'Selbsttest hits() fehlgeschlagen')}
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const showErr=(m,ok)=>{const e=$('#err');if(!e)return alert(de(m));e.textContent=de(m);e.className=ok?'ok':'err'};
+const showErr=(m,ok)=>{const e=$('#err');if(!e)return say(de(m));e.textContent=de(m);e.className=ok?'ok':'err'};
 const here=()=>location.origin+location.pathname;
 const today=()=>new Date().toLocaleDateString('sv');
 const fmtD=d=>new Date(d+'T00:00').toLocaleDateString('de-DE',{weekday:'short',day:'2-digit',month:'2-digit',year:'numeric'});
@@ -449,11 +451,15 @@ const withNick=p=>({...p,real:p.name,name:(feat('nick')&&p.nick)||p.name});
 const fullName=u=>!u?'?':u.real&&u.real!==u.name?`${u.name} (${u.real})`:u.name;
 const badge=e=>{const t=typeOf(e);return `<span class="badge" style="--c:${esc(t.color)}">${esc(t.name)}</span>`};
 // Rechte aller Rollen addieren sich
-const can=p=>!!me&&(me.is_owner||me.roles.some(r=>roleById(r)?.perms.includes(p)));
-const myRoles=()=>me.is_owner?'👑 Besitzer':me.roles.map(r=>roleById(r)?.name).filter(Boolean).join(', ')||'keine Rolle';
+// v42: Club-Inhaber darf im Club alles; der Betreiber nur über den Support-Zugang des Clubs (sonst nichts)
+const curClub=()=>myClubs.find(c=>c.id===club), isClubOwner=()=>!!me&&curClub()?.owner_id===me.id;
+let supportMode=false;   // Betreiber in einem Club ohne eigene Mitgliedschaft (render setzt es nach loadAll)
+const allRights=()=>isClubOwner()||supportMode;
+const can=p=>!!me&&(allRights()||me.roles.some(r=>roleById(r)?.perms.includes(p)));
+const myRoles=()=>[isClubOwner()&&'👑 Club-Inhaber',supportMode&&'🛟 Support',...me.roles.map(r=>roleById(r)?.name)].filter(Boolean).join(', ')||'keine Rolle';
 const rolesOf=id=>db.proles.filter(x=>x.user_id===id).map(x=>x.role_id);
 // Nur Anzeige – durchgesetzt wird es in guard_profile_roles()/guard_role()
-const mayGrant=r=>me.is_owner||(can('users.manage')?r.perms.every(can):can('users.approve')&&r.approvable);
+const mayGrant=r=>allRights()||(can('users.manage')?r.perms.every(can):can('users.approve')&&r.approvable);
 const canEdit=e=>can('events.edit')||(e.created_by===me.id&&can('events.create'));
 function invitedIds(evId){
   const ids=new Set();
@@ -477,9 +483,11 @@ const evArchived=e=>!!e.archived_at||(brand.archive_events_days>0&&lastDay(e)<da
 const postArchived=p=>!!p.archived_at||(brand.archive_posts_days>0&&p.created_at.slice(0,10)<daysAgo(brand.archive_posts_days));
 const optText=o=>o.at?fmtDT(o.at):o.label;
 
+// eigenes Aussehen je Club (Schlüssel 'myTheme:<club>'); fehlt es, gilt das frühere geräteweite (bis v41)
+const myDesign=k=>store(k+':'+club)??store(k);
 function applyBrand(){
   document.title=brand.name;
-  const myT=store('myTheme'), myA=store('myAccent');
+  const myT=myDesign('myTheme'), myA=myDesign('myAccent');
   const d=document.documentElement;
   const acc=/^#[0-9a-f]{6}$/i.test(myA||'')?myA:(brand.accent||'#4f46e5'), fg=fgFor(acc);
   d.dataset.theme=THEMES[myT]?myT:(THEMES[brand.theme]?brand.theme:'glass');
@@ -578,14 +586,14 @@ async function bellDialog(){
       <div class="row between" style="margin-top:12px">${v30&&list.length?'<button type="button" class="danger" id="bdelall">Alle löschen</button>':'<span></span>'}
         <button type="button" class="sec" id="bclose">Schließen</button></div>`;
     $('#bclose').onclick=()=>dlg.close();
-    $('#bdelall')?.addEventListener('click',()=>confirm('Alle Benachrichtigungen löschen?')&&del(null));
+    $('#bdelall')?.addEventListener('click',async()=>await yes('Alle Benachrichtigungen löschen?','Löschen')&&del(null));
     dlg.querySelectorAll('[data-del]').forEach(b=>b.onclick=()=>del(Number(b.dataset.del)));
     dlg.querySelectorAll('[data-open]').forEach(a=>a.onclick=async ev=>{ev.preventDefault();
       const n=list.find(x=>String(x.id)===a.dataset.open);
       // erst speichern, dann wechseln – sonst lädt die neue Seite den alten Stand
       if(v30&&!n.read_at&&!(await sb.rpc('inbox_open',{nid:n.id})).error)n.read_at=new Date().toISOString();
       // aus einem anderen Club: dorthin wechseln (Entscheidung User: Benachrichtigung öffnet ihren Club)
-      const h=a.getAttribute('href'), sw=n.club_id&&n.club_id!==club&&myClubs.some(c=>c.id===n.club_id);
+      const h=a.getAttribute('href'), sw=n.kind!=='operator'&&n.club_id&&n.club_id!==club&&myClubs.some(c=>c.id===n.club_id);
       if(sw)club=n.club_id;
       dlg.close(); if(sw&&location.hash===h)render(); else location.hash=h});
   };
@@ -628,7 +636,7 @@ async function loadAll(){
   db.invites=ei.error||!feat('invites')?[]:ei.data;   // ohne Migration 014 oder abgeschaltet: keine Anfragen
   const nk=Object.fromEntries(cn.data.map(x=>[x.user_id,x.nick]));
   me={...me,...withNick({...me,name:me.real,nick:nk[me.id]||null})};
-  db.users=u.data.filter(x=>(!club&&x.is_owner)||rolesOf(x.id).length).map(x=>withNick({...x,nick:nk[x.id]||null})).sort((a,b)=>a.name.localeCompare(b.name,'de'));
+  db.users=u.data.filter(x=>rolesOf(x.id).length||x.id===curClub()?.owner_id).map(x=>withNick({...x,nick:nk[x.id]||null})).sort((a,b)=>a.name.localeCompare(b.name,'de'));
   db.roles=r.data; db.types=t.data;
   db.events=e.data.map(x=>({...x,time:x.time?x.time.slice(0,5):'',end_time:x.end_time?x.end_time.slice(0,5):'',meet_time:x.meet_time?x.meet_time.slice(0,5):'',meet_place:x.meet_place||'',desc:x.descr||'',location:x.location||''}));
   db.parts={};
@@ -655,9 +663,13 @@ async function render(){
   const t=++seq;  // nur der letzte render() darf zeichnen
   try{
     if(dlg.open)dlg.close();
+    supportMode=false;
+    if(askd.open&&askd.querySelector('button[value=""]'))askd.close();   // offene Rückfrage gehört zur alten Ansicht; reine Hinweise bleiben stehen
     // Einladungslink #join=CODE merken (übersteht Anmeldung/Registrierung) und aus der Adresse nehmen
     const jm=location.hash.match(/^#join=([0-9a-f]{10,64})$/i);
     if(jm){store('joinCode',jm[1]);history.replaceState(null,'',location.pathname+location.search)}
+    const om=location.hash.match(/^#own=([0-9a-f]{32})$/i);   // Einmal-Link als Club-Inhaber
+    if(om){store('ownCode',om[1]);history.replaceState(null,'',location.pathname+location.search)}
     const pc=new URLSearchParams(location.search).get('c');   // aus Mail/Push: diesen Club öffnen
     if(pc){wantClub=pc;history.replaceState(null,'',location.pathname+location.hash)}
     if(recovery)return viewRecovery();
@@ -679,13 +691,17 @@ async function render(){
     me={...withNick(p),roles:pr.map(x=>x.role_id),email:session.user.email};
     const jc=store('joinCode');
     if(jc){store('joinCode','');const c=await joinClub(jc);if(t!==seq)return;if(c){wantClub=c;return render()}}
-    if(!pr.length&&!p.is_owner)return viewNoClub();   // noch in keinem Club: Anfrage per Nummer / Link
+    const oc=store('ownCode');
+    if(oc){store('ownCode','');const c=await ownClub(oc);if(t!==seq)return;if(c){wantClub=c;return render()}}
     // Club wählen: bei mehreren immer Auswahl (außer der Link nennt einen), sonst der eine
-    const [cl,st]=await Promise.all([sb.from('clubs').select('id,name,number').order('created_at'),
+    const [cl,st]=await Promise.all([sb.from('clubs').select('*').order('created_at'),
       sb.from('app_settings').select('club_id,name,logo_url')]);
     if(t!==seq)return;
     myClubs=cl.error?[]:cl.data.map(c=>{const s=(st.data||[]).find(x=>x.club_id===c.id);
       return {...c,label:s?.name||c.name,logo:httpsUrl(s?.logo_url)}});
+    if(!myClubs.length&&!p.is_owner)return viewNoClub();   // noch in keinem Club: Anfrage per Nummer / Link
+    const [hv,hsub]=location.hash.slice(1).split('/');
+    if(p.is_owner&&(hv==='op'||!myClubs.length))return viewOp(hsub);   // Betreiber-Bereich: ohne Club-Inhalte
     const has=id=>myClubs.some(c=>c.id===id);
     if(has(wantClub))club=wantClub;
     wantClub=null;
@@ -700,6 +716,8 @@ async function render(){
     }
     await loadAll();
     if(t!==seq)return;
+    supportMode=!!p.is_owner&&!isClubOwner()&&!me.roles.some(roleById);
+    if(supportMode)sb.rpc('support_open',{c:club}).then(()=>{});   // steht im Log des Clubs (Server: höchstens alle 10 Minuten)
     const [view,id]=location.hash.slice(1).split('/');
     curView=view||(feat('board')?'board':'events');   // ohne Hash startet die Pinnwand, sonst die Termine
     if((curView==='board'&&!feat('board'))||(curView==='ideas'&&!feat('ideas')))curView='events';
@@ -709,6 +727,7 @@ async function render(){
     +`<button class="link" onclick="accountDialog()" aria-label="Mein Konto: ${esc(me.name)}" title="Mein Konto (${esc(myRoles())}) und Zwei-Faktor-Anmeldung">`
     +`${mfaState.has?'🔐':'⚙️'} <span class="nm">${esc(me.name)}</span></button>`
     +(myClubs.length>1?`<button class="sec icon" onclick="switchClub()" title="Club wechseln (jetzt: ${esc(clubLabel(club))})" aria-label="Club wechseln">🔀</button>`:'')
+    +(me.is_owner?`<a class="btn sec icon" href="#op" title="Betreiber-Bereich" aria-label="Betreiber-Bereich">🛠</a>`:'')
     +`<button class="sec icon" onclick="logout()" title="Abmelden" aria-label="Abmelden">🚪</button>`;
     // einmal je Gerät aktiv fragen statt nur still anzubieten; "Nicht jetzt" merkt sich das
     if(mfa.ok&&!mfa.has&&!store('mfaSeen'))return viewMfaEnroll(false);
@@ -736,15 +755,21 @@ function viewClubPick(){
   neutralBrand();who.innerHTML=logoutBtn();$('#nav').innerHTML='';hint.innerHTML='';
   app.innerHTML=`<div class="card narrow"><h2>Club wählen</h2><div class="clubpick">${myClubs.map(c=>
     `<button type="button" class="sec" data-club="${esc(c.id)}">${c.logo?`<img src="${esc(c.logo)}" alt="">`:''}<span>${esc(c.label)}</span></button>`).join('')}</div></div>`;
+  if(me.is_owner)app.querySelector('.clubpick').insertAdjacentHTML('beforeend','<a class="btn sec" href="#op">🛠 Betreiber-Bereich</a>');
   app.querySelectorAll('[data-club]').forEach(b=>b.onclick=()=>{club=b.dataset.club;render()});
 }
 // Rückfrage im App-Fenster statt confirm()/alert() des Browsers; true = bestätigt (ohne ok: nur Hinweis)
+// eigenes Fenster #askd: liegt über einem offenen Bearbeiten-Fenster, ohne es zu ersetzen
 function ask(html,ok){
   return new Promise(res=>{
-    dlg.innerHTML=`<form method="dialog">${html}<div class="row end" style="margin-top:12px">${ok?`<button value="" class="sec">Abbrechen</button>`:''}
+    if(askd.open)askd.close();
+    askd.innerHTML=`<form method="dialog">${html}<div class="row end" style="margin-top:12px">${ok?`<button value="" class="sec">Abbrechen</button>`:''}
       <button value="ok">${ok||'OK'}</button></div></form>`;
-    dlg.returnValue=''; dlg.addEventListener('close',()=>res(dlg.returnValue==='ok'),{once:true}); dlg.showModal()});
+    askd.returnValue=''; askd.addEventListener('close',()=>res(askd.returnValue==='ok'),{once:true}); askd.showModal()});
 }
+const txt=t=>`<p>${esc(t).replace(/\n/g,'<br>')}</p>`;
+const yes=(t,ok='Ja')=>ask(txt(t),ok);   // statt confirm()
+const say=t=>ask(txt(t));                 // statt alert()
 // Einladungslink einlösen: erst zeigen, wohin es geht
 async function joinClub(code){
   const {data,error}=await sb.rpc('club_invite_info',{cd:code}), i=data?.[0];
@@ -752,6 +777,15 @@ async function joinClub(code){
   if(!await ask(`<h3>Einladung</h3><p>Dem Club <b>„${esc(i.club)}“</b> beitreten (als ${esc(i.role)})?</p>`,'Beitreten'))return null;
   const r=await sb.rpc('club_join',{cd:code});
   if(r.error){await ask(`<h3>Einladung</h3><p>${esc(de(r.error.message))}</p>`);return null}
+  return r.data;
+}
+// Einmal-Link als Club-Inhaber: gilt nur für die Adresse, an die er ging (prüft der Server)
+async function ownClub(code){
+  const {data:name}=await sb.rpc('club_owner_info',{cd:code});
+  if(!name){await ask('<h3>Club-Inhaber</h3><p>Dieser Link gilt nicht (mehr).</p>');return null}
+  if(!await ask(`<h3>Club-Inhaber</h3><p>Club-Inhaber von <b>„${esc(name)}“</b> werden? Du darfst dann im Club alles.</p>`,'Übernehmen'))return null;
+  const r=await sb.rpc('club_owner_join',{cd:code});
+  if(r.error){await ask(`<h3>Club-Inhaber</h3><p>${esc(de(r.error.message))}</p>`);return null}
   return r.data;
 }
 async function viewNoClub(){
@@ -772,7 +806,7 @@ async function viewNoClub(){
 // ---------- Zwei-Faktor-Anmeldung ----------
 // Supabase prüft den Code; die DB-Regeln sehen die erreichte Stufe im Token (aal1 / aal2).
 const factors=async()=>((await sb.auth.mfa.listFactors()).data?.totp||[]).filter(f=>f.status==='verified');
-const NEED_DB=41;   // bei jeder neuen Migration hier UND in der Migration hochzählen
+const NEED_DB=42;   // bei jeder neuen Migration hier UND in der Migration hochzählen
 let dbState={v:null,ok:true,missing:[]};
 async function checkDb(){
   // db_check() legt pruefen.sql an und nennt jede fehlende Datei einzeln – genauer als die Versionsnummer,
@@ -840,7 +874,8 @@ function drawHint(){
       </div></div>`:'';
     return;
   }
-  hint.innerHTML='';
+  hint.innerHTML=supportMode?`<div class="hintbar"><div class="notice"><span>🛟 <b>Support-Zugang</b> – du bist als Betreiber in
+    „${esc(clubLabel(club))}“. Alles, was du hier tust, steht im Log des Clubs. Der Club kann den Zugang jederzeit ausschalten.</span></div></div>`:'';
 }
 
 async function viewMfaVerify(){   // zweiter Faktor beim Anmelden
@@ -952,12 +987,12 @@ async function accountDialog(){
       ?`<button type="button" class="sec" id="mfaoff" ${need?'disabled title="Deine Rolle verlangt sie"':''}>Ausschalten</button>`
       :'<button type="button" id="mfaon">Jetzt einrichten</button>'}</div>
     <h4>Mein Aussehen</h4>
-    <p class="muted small" style="margin:0 0 4px">Gilt nur für dich und nur in diesem Browser.</p>
+    <p class="muted small" style="margin:0 0 4px">Gilt nur für dich, nur in diesem Browser und nur in diesem Club.</p>
     <div class="seg">${[['','🏠 Wie für alle'],...Object.entries(THEMES)].map(([k,l])=>
-      `<label><input type="radio" name="mytheme" value="${k}" ${(store('myTheme')||'')===k?'checked':''}>${l}</label>`).join('')}</div>
+      `<label><input type="radio" name="mytheme" value="${k}" ${(myDesign('myTheme')||'')===k?'checked':''}>${l}</label>`).join('')}</div>
     <div class="row" style="margin-top:8px"><label style="flex:0 0 110px;min-width:0">Akzentfarbe
-      <input type="color" name="myaccent" value="${esc(store('myAccent')||brand.accent||'#4f46e5')}"></label>
-      <label class="check" style="flex:1"><input type="checkbox" name="myacc" ${store('myAccent')?'checked':''}> eigene Farbe verwenden</label></div>
+      <input type="color" name="myaccent" value="${esc(myDesign('myAccent')||brand.accent||'#4f46e5')}"></label>
+      <label class="check" style="flex:1"><input type="checkbox" name="myacc" ${myDesign('myAccent')?'checked':''}> eigene Farbe verwenden</label></div>
     ${notiChans().length?`<h4>Benachrichtigungen</h4>
       <table class="noti"><thead><tr><th>Wann</th>${notiChans().map(c=>`<th>${CHAN[c]}</th>`).join('')}</tr></thead>
       <tbody>${notiKinds().map(k=>`<tr><td>${NOTI[k]}</td>${notiChans().map(c=>`<td><input type="checkbox" name="noti" value="${k}:${c}"
@@ -965,13 +1000,13 @@ async function accountDialog(){
       <p class="muted small" style="margin:4px 0 0">Nur über das, was du auch sehen darfst – und nie über das, was du selbst auslöst.</p>`:''}
     ${feat('push')?`<div style="margin-top:12px" id="pushbox">${pushHtml(psub)}</div>`:''}`,
     async fd=>{
-      store('myTheme',fd.get('mytheme')||'');
-      store('myAccent',fd.has('myacc')?fd.get('myaccent'):'');
+      store('myTheme:'+club,fd.get('mytheme')||'');
+      store('myAccent:'+club,fd.has('myacc')?fd.get('myaccent'):'');
       const em=fd.get('email').trim();
       if(em&&em!==me.email){
         const {error}=await sb.auth.updateUser({email:em},{emailRedirectTo:here()});
         if(error)return error.message;
-        alert(`Bestätigungs-Link ist unterwegs an ${em} (je nach Einstellung auch an die bisherige Adresse). Bis zum Klick gilt die alte Adresse.`);
+        say(`Bestätigungs-Link ist unterwegs an ${em} (je nach Einstellung auch an die bisherige Adresse). Bis zum Klick gilt die alte Adresse.`);
       }
       if(fd.has('nick')&&fd.get('nick').trim()!==(me.nick||'')){
         const {error}=await sb.rpc('nick_set',{c:club,n:fd.get('nick')});
@@ -1018,12 +1053,15 @@ async function viewLogin(mode='login'){
   // Einladungslink offen? Dann zeigen, wohin er führt (der Code ist das Geheimnis, Infos gibt es auch ohne Anmeldung)
   neutralBrand();
   const jc=store('joinCode'), inv=jc?(await sb.rpc('club_invite_info',{cd:jc})).data?.[0]:null;
+  const oc=store('ownCode'), own=oc?(await sb.rpc('club_owner_info',{cd:oc})).data:null;
   app.innerHTML=`<form id="f" class="card narrow" style="margin-top:6vh">
     <div style="text-align:center;margin-bottom:6px">${!brand.logo_url&&brand.name===BRAND_DEF.name
       ?`<img id="logobig" src="logo-gross.svg" alt="${esc(brand.name)}" style="width:160px;max-width:100%;border-radius:28px">`
       :`<img src="${esc(brand.logo_url||'logo.svg')}" alt="" style="max-height:72px;max-width:100%;border-radius:${brand.logo_url?10:16}px">
       <div style="font-weight:750;font-size:19px;margin-top:4px">${esc(brand.name)}</div>`}</div>
     <h2>${T[mode]}</h2>
+    ${own&&mode!=='reset'?`<p class="ok">👑 Du sollst Club-Inhaber von <b>${esc(own)}</b> werden. Melde dich mit der Adresse an,
+      an die der Link ging, oder registriere dich mit ihr.</p>`:''}
     ${inv&&mode!=='reset'?`<p class="ok">📨 Einladung in den Club <b>${esc(inv.club)}</b> (als ${esc(inv.role)}). Melde dich an oder registriere dich – danach bist du drin.</p>`:''}
     ${mode==='reg'?`<div class="row"><label>Vorname<input name="fn" required maxlength="50" autocomplete="given-name"></label>
       <label>Nachname<input name="ln" required maxlength="50" autocomplete="family-name"></label></div>
@@ -1285,7 +1323,7 @@ function viewEdit(id){
       if(up.err)return showErr(up.err);
     }
     location.hash=e.id?'event/'+data.id:'events';};   // neu angelegt -> zurück in die Übersicht
-  if(e.id)$('#del').onclick=async()=>{if(!confirm(`"${e.title}" mit allen Zusagen löschen?`))return;
+  if(e.id)$('#del').onclick=async()=>{if(!await yes(`"${e.title}" mit allen Zusagen löschen?`,'Löschen'))return;
     const {error}=await sb.from('events').delete().eq('id',e.id);if(error)return showErr(error.message);location.hash='events'};
 }
 
@@ -1371,7 +1409,7 @@ function viewBoard(){
     if(b.dataset.parch){const p=db.posts.find(x=>x.id===b.dataset.parch);
       const {error}=await sb.from('posts').update({archived_at:p.archived_at?null:new Date().toISOString()}).eq('id',p.id);
       return error?showErr(error.message):render()}
-    if(b.dataset.pdel){if(!confirm('Beitrag mit allen Stimmen und Reaktionen löschen?'))return;
+    if(b.dataset.pdel){if(!await yes('Beitrag mit allen Stimmen und Reaktionen löschen?','Löschen'))return;
       const {error}=await sb.from('posts').delete().eq('id',b.dataset.pdel);
       return error?showErr(error.message):render()}
     if(b.hasAttribute('data-clear'))return saveVote(b.closest('form').dataset.poll,[],b);
@@ -1491,7 +1529,7 @@ function viewPostEdit(id){
     const rm=ev.target.closest('[data-rm]');
     if(rm&&$('#opts').querySelectorAll('[data-opt]').length>1)rm.closest('[data-opt]').remove()};
   f.onsubmit=ev=>{ev.preventDefault();savePost(p,q,os,f,kind,pics)};
-  if(p.id)$('#pdel').onclick=async()=>{if(!confirm('Beitrag mit allen Stimmen und Reaktionen löschen?'))return;
+  if(p.id)$('#pdel').onclick=async()=>{if(!await yes('Beitrag mit allen Stimmen und Reaktionen löschen?','Löschen'))return;
     const {error}=await sb.from('posts').delete().eq('id',p.id);
     if(error)return showErr(error.message);location.hash='board'};
 }
@@ -1532,7 +1570,7 @@ async function savePost(p,oldPoll,oldOpts,f,kind,pics){
     }
 
     if(!wantPoll){
-      if(oldPoll&&!confirm('Die angehängte Umfrage wird mit allen Stimmen gelöscht. Weiter?')){btn.disabled=false;return}
+      if(oldPoll&&!await yes('Die angehängte Umfrage wird mit allen Stimmen gelöscht. Weiter?','Weiter')){btn.disabled=false;return}
       if(oldPoll)await sb.from('polls').delete().eq('post_id',id);
     }else{
       const pr={post_id:id,kind,anon:!!el.anon.checked,
@@ -1614,7 +1652,7 @@ function viewIdeas(){
     const i=db.ideas.find(x=>x.id===(b.dataset.iedit||b.dataset.iown||b.dataset.idel));
     if(b.dataset.iedit)return ideaDialog(i,true);
     if(b.dataset.iown)return ideaDialog(i,false);
-    if(!confirm('Vorschlag löschen?'))return;
+    if(!await yes('Vorschlag löschen?','Löschen'))return;
     const {error}=await sb.rpc('idea_delete',{iid:i.id});
     error?showErr(error.message):render();
   };
@@ -1707,8 +1745,8 @@ function roleDialog(r){
       auch wer gerade angemeldet ist. Der Besitzer ist ausgenommen.</p>
     ${PERM_GROUPS.map(([g,ps])=>{const on=Object.entries(ps).filter(([k])=>permOn(k));
       return on.length?`<h4>${g}</h4>${on.map(([k,l])=>sw('perm',k,l,r?.perms.includes(k))
-        .replace('<input',me.is_owner||can(k)?'<input':'<input disabled title="Nur Rechte, die du selbst hast"')).join('')}`:''}).join('')}
-    ${me.is_owner?'':'<p class="muted small">Ausgegraut: Rechte, die du selbst nicht hast – die kann nur jemand vergeben, der sie hat.</p>'}
+        .replace('<input',can(k)?'<input':'<input disabled title="Nur Rechte, die du selbst hast"')).join('')}`:''}).join('')}
+    ${allRights()?'':'<p class="muted small">Ausgegraut: Rechte, die du selbst nicht hast – die kann nur jemand vergeben, der sie hat.</p>'}
     ${r?.perms.filter(k=>!permOn(k)).map(k=>`<input type="hidden" name="perm" value="${esc(k)}">`).join('')||''}`,
     async fd=>{const row={name:fd.get('name').trim(),perms:fd.getAll('perm'),mfa_required:fd.has('mfa'),approvable:fd.has('appr')};
       const {error}=r?await sb.from('roles').update(row).eq('id',r.id):await sb.from('roles').insert(inClub(row));return error?.message});
@@ -2031,12 +2069,12 @@ function tabBackup(){
       if(!f)return msg('Bitte zuerst die Backup-Datei wählen.');
       let b; try{b=JSON.parse(await f.text())}catch(e){return msg('Die Datei ist kein gültiges Backup.')}
       if(b?.app!=='eventplaner')return msg('Das ist keine Backup-Datei dieser App.');
-      if(!confirm(`Backup vom ${fmtDT(b.created_at)} einspielen?\n\nAlles Aktuelle wird überschrieben – auch Rollen und Rechte. `
-        +'Das lässt sich nicht rückgängig machen. Vorher am besten selbst ein Backup herunterladen.'))return;
+      if(!await yes(`Backup vom ${fmtDT(b.created_at)} einspielen?\n\nAlles Aktuelle wird überschrieben – auch Rollen und Rechte. `
+        +'Das lässt sich nicht rückgängig machen. Vorher am besten selbst ein Backup herunterladen.','Einspielen'))return;
       u.disabled=true;
       const {data,error}=await sb.rpc('backup_import',{b}); u.disabled=false;
       if(error)return msg(error.message);
-      alert(`Backup eingespielt (${data} Einträge).`);
+      await say(`Backup eingespielt (${data} Einträge).`);
       await loadBrand(); render()};
   }};
 }
@@ -2044,10 +2082,10 @@ function tabBackup(){
 async function viewAdmin(tab){
   const TABS=[['users','Benutzer',can('users.approve')||can('users.manage')],['roles','Rollen',can('users.manage')],
     ['groups','Gruppen',can('groups.manage')],['types','Termin-Arten',can('settings.events')],
-    ['settings','Einstellungen',SET_PERMS.some(can)],['clubs','Clubs',me.is_owner],['backup','Backup',me.is_owner],   // ganze Datenbank aller Clubs → bis Phase 3 nur Betreiber
+    ['settings','Einstellungen',SET_PERMS.some(can)],
     ['log','Log',can('log.view')]].filter(x=>x[2]);
   if(!TABS.some(x=>x[0]===tab))tab=TABS[0][0];
-  const body=await {users:tabUsers,roles:tabRoles,groups:tabGroups,types:tabTypes,settings:tabSettings,clubs:tabClubs,backup:tabBackup,log:tabLog}[tab]();
+  const body=await {users:tabUsers,roles:tabRoles,groups:tabGroups,types:tabTypes,settings:tabSettings,log:tabLog}[tab]();
   app.innerHTML=`<div class="head"><h2>Verwaltung</h2></div><nav class="subnav">${TABS.map(([k,l])=>`<a href="#admin/${k}" class="${k===tab?'on':''}">${l}</a>`).join('')}</nav>
     <p class="err" id="err"></p>${body.html}`;
   body.init?.();
@@ -2061,25 +2099,27 @@ async function viewAdmin(tab){
     const msg={role:'Rolle löschen? Personen mit dieser Rolle sind danach wieder „nicht freigegeben“.',
       type:'Termin-Art löschen? Termine dieser Art werden „Ohne Art“.',
       group:'Gruppe löschen? Beiträge nur an diese Gruppe sieht danach niemand mehr.'}[kind];
-    if(!confirm(msg))return;
+    if(!await yes(msg,'Löschen'))return;
     const {error}=await sb.from({role:'roles',type:'event_types',group:'groups'}[kind]).delete().eq('id',id);
     error?showErr(error.message):render();
   };
 }
 
 async function tabUsers(){
-  const [{data:users,error},iv]=await Promise.all([sb.rpc('list_users',club?{c:club}:undefined),
-    club?sb.from('club_invites').select('*').order('created_at',{ascending:false}):{data:[]}]);
+  const [{data:users,error},iv,oi]=await Promise.all([sb.rpc('list_users',club?{c:club}:undefined),
+    club?sb.from('club_invites').select('*').order('created_at',{ascending:false}):{data:[]},
+    isClubOwner()?sb.from('club_owner_invites').select('*').eq('club_id',club):{data:[]}]);
   if(error)throw error;
   const mgr=can('users.manage'), grant=db.roles.filter(mayGrant), num=myClubs.find(c=>c.id===club)?.number;
   // nur Links dieses Clubs (über die Rolle), widerrufene nicht mehr zeigen
   const links=(iv.data||[]).filter(i=>roleById(i.role_id)&&!i.revoked_at);
   const dead=i=>(i.expires_at&&new Date(i.expires_at)<new Date())||(i.max_uses&&i.uses>=i.max_uses);
   const linkUrl=c=>here()+'#join='+c;
+  const ownerId=curClub()?.owner_id, member=u=>(u.roles||[]).length||u.id===ownerId;
   const roleCell=u=>{
-    if(u.is_owner)return '👑 Besitzer';
     const n=(u.roles||[]).map(r=>roleById(r)?.name).filter(Boolean);
-    const txt=n.length?n.map(x=>`<span class="chip">${esc(x)}</span>`).join(' '):'<span class="warn">⏳ möchte beitreten</span>';
+    const txt=(u.id===ownerId?'<span class="chip">👑 Club-Inhaber</span> ':'')+(n.length?n.map(x=>`<span class="chip">${esc(x)}</span>`).join(' ')
+      :u.id===ownerId?'':'<span class="warn">⏳ möchte beitreten</span>');
     if(u.id===me.id)return txt+' <span class="muted">(du)</span>';
     return txt;
   };
@@ -2099,13 +2139,34 @@ async function tabUsers(){
       <div class="act">${dead(i)?'':`<button type="button" class="sec" data-copy="${esc(i.code)}" title="Link kopieren" aria-label="Link kopieren">📋</button>`}
       <button type="button" class="sec" data-revoke="${esc(i.code)}" title="Widerrufen" aria-label="Link widerrufen">✕</button></div></div>`).join('')}</div>`:''}
     </div>`:''}
+    ${club&&(isClubOwner()||mgr)?`<div class="card"><h3>Club-Inhaber & Support</h3>
+      <p class="small">👑 Club-Inhaber: <b>${esc(users.find(u=>u.id===ownerId)?.name||'– noch keiner –')}</b>
+        <span class="muted">– darf im Club alles, Admins können ihn nicht entfernen.</span></p>
+      ${isClubOwner()?`<form id="ownf" class="row" style="align-items:flex-end"><label>Übertragen an <span class="muted">(E-Mail-Adresse)</span>
+        <input type="email" name="em" required maxlength="200"></label><button class="sec">Übertragen</button></form>
+        ${oi.data?.[0]?`<div class="item" id="ownl"><div>Übergabe-Link offen für <b>${esc(oi.data[0].email)}</b>
+          <div class="muted small">Du bleibst Inhaber, bis der Link eingelöst ist.</div></div>
+          <div class="act"><button type="button" class="sec" data-owncopy="${esc(oi.data[0].code)}" title="Link kopieren" aria-label="Übergabe-Link kopieren">📋</button></div></div>`:''}`:''}
+      <label class="check" style="margin-top:10px"><input type="checkbox" id="supp" ${curClub()?.support?'checked':''}> 🛟 Support-Zugang für den Betreiber</label>
+      <p class="muted small" style="margin:4px 0 0">An: Der Betreiber (ClubFunk) kann in diesem Club alles sehen und ändern wie ein Admin – z. B. um bei
+        Problemen zu helfen. Jedes Öffnen und jede Änderung steht im Log. Aus: kein Zugriff.</p></div>`:''}
     <div class="card"><div class="tw"><table class="users"><thead><tr><th>Name</th><th>Rollen</th><th></th></tr></thead><tbody id="ut">
-    ${users.map(u=>u.is_owner&&u.id!==me.id?`<tr><td><b>Betreiber</b><div class="muted small">ClubFunk – für Fragen, Probleme, Wünsche</div></td><td>👑 Besitzer</td>
-      <td class="act">${club?`<button class="sec" data-opmsg="1" title="Nachricht an den Betreiber" aria-label="Nachricht an den Betreiber">✉️</button>`:''}</td></tr>`
-     :`<tr><td><b>${esc(u.name)}</b>${u.nick?` <span class="muted small">„${esc(u.nick)}“</span>`:''}<div class="muted small">${esc(u.email)}</div></td><td>${roleCell(u)}</td>
-      <td class="act">${!u.is_owner&&u.id!==me.id&&db.roles.some(mayGrant)?`<button class="sec" data-roles="${esc(u.id)}" title="Rollen" aria-label="Rollen von ${esc(u.name)}">🔑</button>`:''}${!u.is_owner||u.id===me.id?`<button class="sec" data-editname="${esc(u.id)}" title="Name ändern" aria-label="Name von ${esc(u.name)} ändern">✏️</button>`:''}${!u.is_owner&&!(u.roles||[]).length?`<button class="sec" data-reject="${esc(u.id)}" data-name="${esc(u.name)}" title="Anfrage ablehnen" aria-label="Anfrage von ${esc(u.name)} ablehnen">✕</button>`:''}${mgr&&!u.is_owner&&u.id!==me.id?`<button class="sec" data-deluser="${esc(u.id)}" data-name="${esc(u.name)}" title="Konto löschen (alle Clubs)" aria-label="${esc(u.name)} löschen">🗑</button>`:''}</td></tr>`).join('')}
+    ${users.map(u=>(u.is_owner&&u.id!==me.id?`<tr><td><b>Betreiber</b><div class="muted small">ClubFunk – für Fragen, Probleme, Wünsche</div></td><td>🛠 Betreiber</td>
+      <td class="act">${club?`<button class="sec" data-opmsg="1" title="Nachricht an den Betreiber" aria-label="Nachricht an den Betreiber">✉️</button>`:''}</td></tr>`:'')
+     +(u.is_owner&&u.id!==me.id&&!member(u)?'':`<tr><td><b>${esc(u.name)}</b>${u.nick?` <span class="muted small">„${esc(u.nick)}“</span>`:''}<div class="muted small">${esc(u.email)}</div></td><td>${roleCell(u)}</td>
+      <td class="act">${!u.is_owner&&u.id!==me.id&&db.roles.some(mayGrant)?`<button class="sec" data-roles="${esc(u.id)}" title="Rollen" aria-label="Rollen von ${esc(u.name)}">🔑</button>`:''}${!u.is_owner||u.id===me.id?`<button class="sec" data-editname="${esc(u.id)}" title="Name ändern" aria-label="Name von ${esc(u.name)} ändern">✏️</button>`:''}${!member(u)?`<button class="sec" data-reject="${esc(u.id)}" data-name="${esc(u.name)}" title="Anfrage ablehnen" aria-label="Anfrage von ${esc(u.name)} ablehnen">✕</button>`:''}${mgr&&!u.is_owner&&u.id!==me.id&&u.id!==ownerId?`<button class="sec" data-deluser="${esc(u.id)}" data-name="${esc(u.name)}" title="Konto löschen (alle Clubs)" aria-label="${esc(u.name)} löschen">🗑</button>`:''}</td></tr>`)).join('')}
     </tbody></table></div></div>`,
   init(){
+    const sp=$('#supp');
+    if(sp)sp.onchange=async()=>{const {error}=await sb.rpc('club_support_set',{c:club,on_:sp.checked});
+      if(error){sp.checked=!sp.checked;return showErr(error.message)} render()};
+    const of=$('#ownf');
+    if(of)of.onsubmit=async ev=>{ev.preventDefault();const em=of.elements.em.value.trim();
+      if(!await yes(`Club-Inhaber an ${em} übertragen? Danach hast du hier nur noch die Rechte deiner Rollen.`,'Übertragen'))return;
+      const {data,error}=await sb.rpc('club_owner_set',{c:club,em});
+      if(error)return showErr(error.message);
+      await render(); if(data)copyLink(ownUrl(data))};
+    $('#ownl')?.addEventListener('click',ev=>{const b=ev.target.closest('button[data-owncopy]');if(b)copyLink(ownUrl(b.dataset.owncopy))});
     const f=$('#invf');
     if(f)f.onsubmit=async ev=>{ev.preventDefault();const v=Object.fromEntries(new FormData(f));
       const {data,error}=await sb.rpc('club_invite_create',{r:v.r,exp:v.exp?new Date(v.exp+'T23:59:59').toISOString():null,mx:v.mx?Number(v.mx):null});
@@ -2114,18 +2175,18 @@ async function tabUsers(){
     const il=$('#invl');
     if(il)il.onclick=async ev=>{
       const c=ev.target.closest('button[data-copy]'); if(c)return copyLink(linkUrl(c.dataset.copy));
-      const r=ev.target.closest('button[data-revoke]'); if(!r||!confirm('Link widerrufen? Wer ihn noch hat, kommt damit nicht mehr rein.'))return;
+      const r=ev.target.closest('button[data-revoke]'); if(!r||!await yes('Link widerrufen? Wer ihn noch hat, kommt damit nicht mehr rein.','Widerrufen'))return;
       const {error}=await sb.rpc('club_invite_revoke',{cd:r.dataset.revoke});error?showErr(error.message):render()};
     $('#ut').onclick=async ev=>{
       if(ev.target.closest('button[data-opmsg]'))return opMsgDialog();
       const rj=ev.target.closest('button[data-reject]');
-      if(rj){if(!confirm(`Beitrittsanfrage von ${rj.dataset.name} ablehnen?`))return;
+      if(rj){if(!await yes(`Beitrittsanfrage von ${rj.dataset.name} ablehnen?`,'Ablehnen'))return;
         const {error}=await sb.from('club_requests').delete().eq('club_id',club).eq('user_id',rj.dataset.reject);
         return error?showErr(error.message):render()}
       const e=ev.target.closest('button[data-editname]'); if(e)return nameDialog(users.find(u=>u.id===e.dataset.editname));
       const ro=ev.target.closest('button[data-roles]'); if(ro)return rolesDialog(users.find(u=>u.id===ro.dataset.roles));
       const b=ev.target.closest('button[data-deluser]');if(!b)return;
-      if(!confirm(`${b.dataset.name} komplett löschen (Login + alle Zusagen)?`))return;
+      if(!await yes(`${b.dataset.name} komplett löschen (Login + alle Zusagen)?`,'Löschen'))return;
       const {error}=await sb.rpc('admin_delete_user',{uid:b.dataset.deluser});error?showErr(error.message):render()};
   }};
 }
@@ -2140,15 +2201,31 @@ function opMsgDialog(){
 }
 // Link in die Zwischenablage; geht das nicht (alter Browser, kein https), zum Abschreiben anzeigen
 async function copyLink(u){
-  try{await navigator.clipboard.writeText(u);showErr('Link kopiert: '+u,1)}catch(e){prompt('Link kopieren:',u)}
+  try{await navigator.clipboard.writeText(u);showErr('Link kopiert: '+u,1)}catch(e){ask(`<h3>Link kopieren</h3><input readonly value="${esc(u)}" onfocus="this.select()">`)}
 }
-// Betreiber: Clubs anlegen – mit Standardrollen; den Admin holt man danach per Einladungslink (Rolle Admin)
+const ownUrl=c=>here()+'#own='+c;
+// Betreiber-Bereich (#op): Clubs, Club-Inhaber, Nachrichten, Komplett-Backup – ohne Einblick in Club-Inhalte (v42)
+async function viewOp(tab){
+  club=null; await loadBrand(); await checkDb();
+  const ib=await inboxQ(); db.inbox=ib.error?null:ib.data;
+  drawHint(); $('#nav').innerHTML='';
+  who.innerHTML=(db.inbox?`<button type="button" class="sec icon bell" id="bell" onclick="bellDialog()" title="${bellLabel()}" aria-label="${bellLabel()}">${bellHtml()}</button>`:'')
+    +`<button class="link" onclick="accountDialog()" aria-label="Mein Konto: ${esc(me.name)}" title="Mein Konto">⚙️ <span class="nm">${esc(me.name)}</span></button>`
+    +(myClubs.length?`<button class="sec icon" onclick="switchClub()" title="In einen Club" aria-label="In einen Club">🔀</button>`:'')+logoutBtn();
+  const T=[['clubs','Clubs & Nachrichten'],['backup','Backup']];
+  if(!T.some(x=>x[0]===tab))tab='clubs';
+  const body=await {clubs:tabClubs,backup:tabBackup}[tab]();
+  app.innerHTML=`<div class="head"><h2>🛠 Betreiber</h2></div><nav class="subnav">${T.map(([k,l])=>`<a href="#op/${k}" class="${k===tab?'on':''}">${l}</a>`).join('')}</nav>
+    <p class="err" id="err"></p>${body.html}`;
+  body.init?.();
+}
+// Clubs anlegen (Standardrollen + Inhaber per E-Mail), Inhaber ändern, Nachrichten an den Betreiber
 async function tabClubs(){
-  const [{data:msgs,error},{data:blk,error:e2}]=await Promise.all([sb.from('operator_messages').select('*').order('created_at',{ascending:false}),
-    sb.from('operator_blocks').select('*').order('created_at')]);
-  if(error||e2)throw error||e2;
+  const [{data:msgs,error},{data:blk,error:e2},{data:cls,error:e3}]=await Promise.all([sb.from('operator_messages').select('*').order('created_at',{ascending:false}),
+    sb.from('operator_blocks').select('*').order('created_at'),sb.rpc('clubs_admin')]);
+  if(error||e2||e3)throw error||e2||e3;
   const blocked=id=>blk.some(x=>x.user_id===id);
-  const cl=id=>myClubs.find(c=>c.id===id)?.label||'(Club gelöscht)';
+  const cl=id=>cls.find(c=>c.id===id)?.name||'(Club gelöscht)';
   return {html:`<div class="card"><h3>✉️ Nachrichten an dich</h3><div id="opm">${msgs.map(m=>`<div class="item"><div>
       <b>${esc(m.from_name)}</b> <span class="muted small">· ${esc(cl(m.club_id))} · ${esc(fmtDT(m.created_at))}</span>
       ${m.from_email?`<div class="small"><a href="mailto:${esc(m.from_email)}?subject=${encodeURIComponent('ClubFunk: Deine Nachricht')}">${esc(m.from_email)}</a></div>`:''}
@@ -2159,32 +2236,47 @@ async function tabClubs(){
       ${blk.length?`<h4>🚫 Gesperrt</h4><p class="muted small" style="margin:0 0 4px">Können dir keine Nachrichten mehr schicken und bekommen beim Versuch einen Hinweis.</p>
         ${blk.map(x=>`<div class="item"><div>${esc(x.name||'?')} <span class="muted small">seit ${esc(fmtDT(x.created_at))}</span></div>
         <div class="act"><button type="button" class="sec" data-opunblock="${esc(x.user_id)}">Entsperren</button></div></div>`).join('')}`:''}</div></div>
-    <div class="card"><h3>Clubs</h3>${myClubs.map(c=>`<div class="item"><div><b>${esc(c.label)}</b>
-      ${c.id===club?' <span class="chip">aktuell</span>':''}<div class="muted small">Nummer ${esc(c.number)}</div></div></div>`).join('')}
-    <form id="cf" class="row" style="align-items:flex-end;margin-top:12px"><label>Neuer Club <span class="muted">(eindeutig, z. B. „TSG Salach Badminton")</span><input name="n" required maxlength="60"></label>
-      <button>Anlegen</button></form>
-    <p class="muted small">Danach bist du im neuen Club: unter Benutzer einen Einladungslink mit der Rolle Admin erstellen
-      und dem Verantwortlichen schicken.</p></div>`,
+    <div class="card"><h3>Clubs</h3><div id="cll">${cls.map(c=>`<div class="item"><div><b>${esc(c.name)}</b>
+      ${c.support?' <span class="chip">🛟 Support an</span>':''}<div class="muted small">Nummer ${esc(c.number)} ·
+      ${c.owner_name?`👑 ${esc(c.owner_name)} <a href="mailto:${esc(c.owner_email)}">${esc(c.owner_email)}</a>`:'👑 noch kein Inhaber'}
+      ${c.invite_email?` · Link offen für <b>${esc(c.invite_email)}</b>`:''}</div></div>
+      <div class="act">${c.invite_code?`<button type="button" class="sec" data-owncopy="${esc(c.invite_code)}" title="Inhaber-Link kopieren" aria-label="Inhaber-Link kopieren">📋</button>`:''}
+        <button type="button" class="sec" data-setowner="${esc(c.id)}" data-name="${esc(c.name)}" title="Club-Inhaber ändern" aria-label="Inhaber von ${esc(c.name)} ändern">👑</button></div></div>`).join('')
+      ||'<p class="muted">Noch keine Clubs.</p>'}</div>
+    <form id="cf" style="margin-top:12px"><div class="row" style="align-items:flex-end">
+      <label>Neuer Club <span class="muted">(eindeutig, z. B. „TSG Salach Badminton")</span><input name="n" required maxlength="60"></label>
+      <label>E-Mail des Club-Inhabers<input type="email" name="em" required maxlength="200"></label>
+      <button>Anlegen</button></div></form>
+    <p class="muted small">Gibt es zur Adresse schon ein Konto, ist die Person sofort Club-Inhaber. Sonst bekommst du einen Link
+      (gilt nur für diese Adresse), den du ihr schickst. In Club-Inhalte siehst du nur, wenn der Club den Support-Zugang einschaltet.</p></div>`,
   init(){
     $('#opm').onclick=async ev=>{
       const bl=ev.target.closest('button[data-opblock]');
-      if(bl){if(!confirm(`${bl.dataset.name} sperren? Er/sie kann dir dann keine Nachrichten mehr schicken.`))return;
+      if(bl){if(!await yes(`${bl.dataset.name} sperren? Er/sie kann dir dann keine Nachrichten mehr schicken.`,'Sperren'))return;
         const {error}=await sb.from('operator_blocks').insert({user_id:bl.dataset.opblock,name:bl.dataset.name}); return error?showErr(error.message):render()}
       const ub=ev.target.closest('button[data-opunblock]');
       if(ub){const {error}=await sb.from('operator_blocks').delete().eq('user_id',ub.dataset.opunblock); return error?showErr(error.message):render()}
-      const b=ev.target.closest('button[data-opdel]'); if(!b||!confirm('Nachricht löschen?'))return;
+      const b=ev.target.closest('button[data-opdel]'); if(!b||!await yes('Nachricht löschen?','Löschen'))return;
       const {error}=await sb.from('operator_messages').delete().eq('id',b.dataset.opdel); error?showErr(error.message):render()};
-    $('#cf').onsubmit=async ev=>{ev.preventDefault();
-    const {data,error}=await sb.rpc('club_create',{n:ev.target.elements.n.value.trim()});
-    if(error)return showErr(error.message);
-    wantClub=data;location.hash='#admin/users'}}};
+    $('#cll').onclick=async ev=>{
+      const c=ev.target.closest('button[data-owncopy]'); if(c)return copyLink(ownUrl(c.dataset.owncopy));
+      const o=ev.target.closest('button[data-setowner]'); if(!o)return;
+      if(!await ask(`<h3>Club-Inhaber von „${esc(o.dataset.name)}“</h3><label>E-Mail-Adresse<input type="email" id="owem" maxlength="200"></label>`,'Festlegen'))return;
+      const {data,error}=await sb.rpc('club_owner_set',{c:o.dataset.setowner,em:askd.querySelector('#owem').value.trim()});
+      if(error)return showErr(error.message);
+      await render(); if(data)copyLink(ownUrl(data))};
+    $('#cf').onsubmit=async ev=>{ev.preventDefault();const el=ev.target.elements;
+      const {data,error}=await sb.rpc('club_create',{n:el.n.value.trim(),em:el.em.value.trim()});
+      if(error)return showErr(error.message);
+      const {data:l}=await sb.rpc('clubs_admin'); const code=l?.find(x=>x.id===data)?.invite_code;
+      await render(); if(code)copyLink(ownUrl(code))}}};
 }
 function tabRoles(){
   const n=id=>db.proles.filter(x=>x.role_id===id).length;
   // Rollen mit Rechten, die man selbst nicht hat, kann nur der Besitzer ändern (guard_role)
-  const mine=r=>me.is_owner||r.perms.every(can);
-  return {html:`<div class="card"><div class="row between"><p class="muted small" style="margin:0">Der Besitzer hat immer alle Rechte.</p><button data-new="role">+ Neue Rolle</button></div>
-    ${db.roles.map(r=>`<div class="item"><div><b>${esc(r.name)}</b>${r.mfa_required?' <span class="chip">🔐 2FA Pflicht</span>':''}${r.approvable?' <span class="chip">🔓 Freigeber dürfen vergeben</span>':''}<div class="muted small">${r.perms.length} Rechte · ${n(r.id)} ${n(r.id)===1?'Person':'Personen'}</div></div>${mine(r)?menu('role',r.id):'<span class="muted small">nur Besitzer</span>'}</div>`).join('')}</div>`};
+  const mine=r=>r.perms.every(can);
+  return {html:`<div class="card"><div class="row between"><p class="muted small" style="margin:0">Der Club-Inhaber hat immer alle Rechte.</p><button data-new="role">+ Neue Rolle</button></div>
+    ${db.roles.map(r=>`<div class="item"><div><b>${esc(r.name)}</b>${r.mfa_required?' <span class="chip">🔐 2FA Pflicht</span>':''}${r.approvable?' <span class="chip">🔓 Freigeber dürfen vergeben</span>':''}<div class="muted small">${r.perms.length} Rechte · ${n(r.id)} ${n(r.id)===1?'Person':'Personen'}</div></div>${mine(r)?menu('role',r.id):'<span class="muted small">nur Club-Inhaber</span>'}</div>`).join('')}</div>`};
 }
 function tabTypes(){
   return {html:`<div class="card"><div class="row between"><p class="muted small" style="margin:0">Arten für Termine, z. B. Umzug, Probe, Fest.</p><button data-new="type">+ Neue Art</button></div>
@@ -2276,7 +2368,10 @@ else{
   sb=supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
   // Callback nicht awaiten (supabase-js Deadlock-Hinweis) → render entkoppelt.
   // Aussehen lädt render() erst, wenn der Club feststeht – vorher (Login, Auswahl) gilt ClubFunk
-  sb.auth.onAuthStateChange(ev=>{if(ev==='PASSWORD_RECOVERY')recovery=true;setTimeout(render)});
+  sb.auth.onAuthStateChange((ev,s)=>{if(ev==='PASSWORD_RECOVERY')recovery=true;
+    // Token erneuert bzw. dieselbe Person (z. B. nach Display-Sperre): nicht neu zeichnen, sonst sind Eingaben im offenen Fenster weg
+    if(ev==='TOKEN_REFRESHED'||(ev==='SIGNED_IN'&&me&&s?.user?.id===me.id))return;
+    setTimeout(render)});
   addEventListener('hashchange',()=>{app.onclick=null;render()});
 }
 </script>
