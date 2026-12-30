@@ -261,7 +261,7 @@ td select{margin:0;min-width:140px}
 </head>
 <body>
 <header><div class="hbar"><a class="brand" href="#board"><img class="logo" src="logo.svg" alt="">ClubFunk</a><nav class="main" id="nav"></nav><button id="mode" type="button" title="Hell / Dunkel / Automatisch"></button><div id="who" class="who"></div></div></header>
-<div id="hint"></div><main id="app"></main>
+<div id="hint"></div><div id="inst"></div><main id="app"></main>
 <dialog id="dlg"></dialog>
 <dialog id="askd"></dialog>
 <script>
@@ -664,7 +664,7 @@ async function render(){
     if(recovery)return viewRecovery();
     const {data:{session}}=await sb.auth.getSession();
     if(t!==seq)return;
-    if(!session){me=null;who.innerHTML='';$('#nav').innerHTML='';hint.innerHTML='';return viewLogin()}
+    if(!session){me=null;drawInst();who.innerHTML='';$('#nav').innerHTML='';hint.innerHTML='';return viewLogin()}
     const {data:aal}=await sb.auth.mfa.getAuthenticatorAssuranceLevel();
     if(aal&&aal.nextLevel==='aal2'&&aal.currentLevel!=='aal2'){who.innerHTML='';$('#nav').innerHTML='';hint.innerHTML='';return viewMfaVerify()}
     const {data:p,error}=await sb.from('profiles').select('*').eq('id',session.user.id).maybeSingle();
@@ -710,7 +710,7 @@ async function render(){
     const [view,id]=location.hash.slice(1).split('/');
     curView=view||(feat('board')?'board':'events');   // ohne Hash startet die Pinnwand, sonst die Termine
     if((curView==='board'&&!feat('board'))||(curView==='ideas'&&!feat('ideas')))curView='events';
-    drawNav(); drawHint();
+    drawNav(); drawHint(); drawInst();
     // Kopf kompakt: Symbol-Knöpfe, Rolle nur im Tooltip und im Konto-Dialog
     who.innerHTML=(db.inbox?`<button type="button" class="sec icon bell" id="bell" onclick="bellDialog()" title="${bellLabel()}" aria-label="${bellLabel()}">${bellHtml()}</button>`:'')
     +`<button class="link" onclick="accountDialog()" aria-label="Mein Konto: ${esc(me.name)}" title="Mein Konto (${esc(myRoles())}) und Zwei-Faktor-Anmeldung">`
@@ -809,8 +809,26 @@ async function checkDb(){
 let mfaState={req:false,has:false,ok:true,err:''};
 // ---------- Push-Mitteilungen ----------
 const pushReady=()=>'serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window;
-const isIOS=()=>/iPhone|iPad|iPod/.test(navigator.userAgent);
+const isIOS=()=>/iPhone|iPad|iPod/.test(navigator.userAgent)||(/Macintosh/.test(navigator.userAgent)&&navigator.maxTouchPoints>1);   // iPad meldet sich als Mac
 const isStandalone=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
+// ---------- Als App installieren ----------
+// Chrome/Edge/Samsung melden sich mit beforeinstallprompt, solange nicht installiert; iPhone kann nur die Anleitung zeigen
+let instEv=null;
+addEventListener('beforeinstallprompt',e=>{e.preventDefault();instEv=e;drawInst()});
+addEventListener('appinstalled',()=>{instEv=null;drawInst()});
+const canInstall=()=>!isStandalone()&&(!!instEv||isIOS());
+const instText=()=>instEv?'':'Tippe auf <i>Teilen</i> und dann auf <i>Zum Home-Bildschirm</i>. Push-Mitteilungen gehen auf dem iPhone nur so.';
+// „Später": erst 30 Tage Ruhe, beim zweiten Mal dauerhaft (je Gerät)
+const instQuiet=()=>{const v=store('instLater');return v==='nie'||Number(v)>Date.now()};
+function instLater(){store('instLater',store('instLater')?'nie':String(Date.now()+30*864e5));drawInst()}
+async function install(){const e=instEv;if(!e)return;
+  instEv=null;   // das Ereignis gilt nur einmal; lehnt man ab, meldet sich der Browser später neu
+  await e.prompt(); if((await e.userChoice).outcome==='accepted')drawInst();else instLater()}
+function drawInst(){
+  $('#inst').innerHTML=me&&canInstall()&&!instQuiet()?`<div class="hintbar"><div class="notice">
+    <span>📲 <b>ClubFunk als App installieren</b> – eigenes Symbol, öffnet ohne Browserleiste. ${instText()}</span>
+    ${instEv?'<button type="button" onclick="install()">Installieren</button>':''}
+    <button type="button" class="sec" onclick="instLater()">Später</button></div></div>`:''}
 // getRegistration() statt .ready: .ready wartet ohne aktiven Service Worker (z. B. sw.js fehlt) unbegrenzt –
 // dann öffnete sich das Konto-Menü nie und Abmelden hing
 async function pushSub(){
@@ -988,6 +1006,7 @@ async function accountDialog(){
       <tbody>${notiKinds().map(k=>`<tr><td>${NOTI[k]}</td>${notiChans().map(c=>`<td><input type="checkbox" name="noti" value="${k}:${c}"
         aria-label="${NOTI[k]} per ${CHAN[c].split(' ')[1]}" ${(me.notify_off||[]).includes(k+':'+c)?'':'checked'}></td>`).join('')}</tr>`).join('')}</tbody></table>
       <p class="muted small" style="margin:4px 0 0">Nur über das, was du auch sehen darfst – und nie über das, was du selbst auslöst.</p>`:''}
+    ${canInstall()?`<h4>Als App installieren</h4>${instEv?'<button type="button" class="sec" onclick="install();this.disabled=true">📲 Installieren</button>':`<p class="small">📲 ${instText()}</p>`}`:''}
     ${feat('push')?`<div style="margin-top:12px" id="pushbox">${pushHtml(psub)}</div>`:''}`,
     async fd=>{
       store('myTheme:'+club,fd.get('mytheme')||'');
