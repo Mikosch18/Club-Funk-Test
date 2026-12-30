@@ -269,7 +269,8 @@ td select{margin:0;min-width:140px}
 const SUPABASE_URL='https://xcioxzgcanjlphdalnfb.supabase.co';
 const SUPABASE_KEY='sb_publishable_P5bkr5Ay9--tGEUNlcyGZg_OGbl6SEa';
 // ==========================================================================================
-const STATUS={ja:'✅ Dabei',vielleicht:'❔ Vielleicht',nein:'❌ Abgesagt'};
+const STATUS={ja:'✅ Dabei',vielleicht:'❔ Vielleicht',nein:'❌ Abgesagt',gemeldet:'📝 Gemeldet'};
+const MAX_LEVELS=5;   // wie events_levels_check in der DB
 const RIDE={self:'Eigene Anreise',drive:'Ich fahre & nehme mit',need:'Brauche Mitfahrt'};
 const PERM_GROUPS=[
   ['Termine',{'events.create':'Termine erstellen (eigene bearbeiten)','events.edit':'Alle Termine bearbeiten & löschen'}],
@@ -375,7 +376,7 @@ function icsText(e){
 // Stand beim Herunterladen – spätere Änderungen an Antwort/Mitfahrt stehen nicht im Kalender
 function icsMe(e){const P=db.parts[e.id]||{}, x=P[me.id];
   if(!x)return 'noch offen';
-  let s=STATUS[x.status].replace(/^\S+\s+/,'');   // ohne Emoji – Outlook zeigt es verrutscht
+  let s=statText(e,x).replace(/^\S+\s+/,'');   // ohne Emoji – Outlook zeigt es verrutscht
   if(x.status==='ja'&&typeOf(e).rides){
     if(x.ride==='drive'){const r=Object.keys(P).filter(u=>P[u].with===me.id).map(u=>userById(u)?.name).filter(Boolean);
       s+='\nDu fährst ('+x.seats+' Plätze)'+(r.length?', Mitfahrer: '+r.join(', '):'')}
@@ -521,13 +522,17 @@ function drawNav(){
     +(feat('ideas')?tab('ideas','Vorschläge'+(neu?` <span class="nbadge">${neu}</span>`:'')):'')
     +(isAdminArea()?tab('admin','Verwaltung'):'');
 }
+const levelText=(e,x)=>e.levels?.[x.level-1]||'';
+// Text ohne HTML – beim Einsetzen escapen (Stufen schreibt der Organisator)
+const statText=(e,x)=>e.levels&&x.status==='ja'?'✅ Platz bestätigt':x.status!=='gemeldet'?STATUS[x.status]
+  :`${closed(e)?'⏳ Warteliste':STATUS.gemeldet}: ${levelText(e,x)}`;
 const closed=e=>!!e.deadline&&new Date(e.deadline)<new Date();
 // Ausgebucht lässt sich nur mit Sichtrecht auf Zusagen ausrechnen; sonst meldet es der Server beim Speichern
 const full=e=>!!e.max_parts&&can('view.yes')&&stats(e.id).yes>=e.max_parts;
-const capChip=e=>!e.max_parts?'':full(e)?'<span class="chip danger">🔒 Ausgebucht</span>'
+const capChip=e=>e.levels?'<span class="chip">🎟 Plätze vergibt der Organisator</span>':!e.max_parts?'':full(e)?'<span class="chip danger">🔒 Ausgebucht</span>'
   :`<span class="chip">👥 ${can('view.yes')?stats(e.id).yes+' / '+e.max_parts:'max. '+e.max_parts} Plätze</span>`;
 const rideText=x=>x.status!=='ja'?'':x.ride==='drive'?`🚗 fährt (${x.seats} Plätze)`:x.ride==='need'?(x.with?`mitfahrend bei ${esc(userById(x.with)?.name)}`:'<span class="warn">sucht Mitfahrt</span>'):'eigene Anreise';
-const byText=(x,uid)=>x.by&&x.by!==uid?` <span class="by">✏️ eingetragen von ${esc(userById(x.by)?.name||'jemand anderem')}</span>`:'';
+const byText=(x,uid)=>x.by&&x.by!==uid&&!x.level?` <span class="by">✏️ eingetragen von ${esc(userById(x.by)?.name||'jemand anderem')}</span>`:'';
 
 // freie Plätze bei Fahrer (Anzeige; verbindlich prüft der DB-Trigger check_part) – Reservierungen anderer belegen auch
 function free(parts,driverId,except,resv=[]){
@@ -545,7 +550,7 @@ function stats(evId){
   const yes=p.filter(x=>x.status==='ja'), drivers=yes.filter(x=>x.ride==='drive');
   const seats=drivers.reduce((s,x)=>s+x.seats,0), riding=yes.filter(x=>x.ride==='need'&&x.with).length
     +db.resv.filter(r=>r.event_id===evId).length;
-  return {yes:yes.length,maybe:p.filter(x=>x.status==='vielleicht').length,free:seats-riding,open:yes.filter(x=>x.ride==='need'&&!x.with).length};
+  return {yes:yes.length,maybe:p.filter(x=>x.status==='vielleicht').length,wait:p.filter(x=>x.status==='gemeldet').length,free:seats-riding,open:yes.filter(x=>x.ride==='need'&&!x.with).length};
 }
 
 // Infoglocke: Einträge schreibt nur der Server (notify_send), gelesen markiert inbox_read()
@@ -624,7 +629,7 @@ async function loadAll(){
   db.roles=r.data; db.types=t.data;
   db.events=e.data.map(x=>({...x,time:x.time?x.time.slice(0,5):'',end_time:x.end_time?x.end_time.slice(0,5):'',meet_time:x.meet_time?x.meet_time.slice(0,5):'',meet_place:x.meet_place||'',desc:x.descr||'',location:x.location||''}));
   db.parts={};
-  for(const x of p.data)(db.parts[x.event_id]??={})[x.user_id]={status:x.status,ride:x.ride,seats:x.seats,with:x.with_id||'',note:x.note||'',by:x.updated_by||''};
+  for(const x of p.data)(db.parts[x.event_id]??={})[x.user_id]={status:x.status,ride:x.ride,seats:x.seats,with:x.with_id||'',note:x.note||'',by:x.updated_by||'',level:x.level||null,at:x.applied_at||''};
 }
 
 // shortcut: Pinnwand-Details erst beim Öffnen laden – spart ~8 Abfragen auf allen anderen Seiten
@@ -790,7 +795,7 @@ async function viewNoClub(){
 // ---------- Zwei-Faktor-Anmeldung ----------
 // Supabase prüft den Code; die DB-Regeln sehen die erreichte Stufe im Token (aal1 / aal2).
 const factors=async()=>((await sb.auth.mfa.listFactors()).data?.totp||[]).filter(f=>f.status==='verified');
-const NEED_DB=43;   // bei jeder neuen Migration hier UND in der Migration hochzählen
+const NEED_DB=44;   // bei jeder neuen Migration hier UND in der Migration hochzählen
 let dbState={v:null,ok:true,missing:[]};
 async function checkDb(){
   // db_check() legt pruefen.sql an und nennt jede fehlende Datei einzeln – genauer als die Versionsnummer,
@@ -950,10 +955,11 @@ function pushHtml(sub){
 const NOTI={post:'📌 Neuer Pinnwand-Beitrag',event_new:'📅 Neuer Termin',invited:'🎯 Du bist angefragt',
   entered:'✏️ Jemand hat dich eingetragen',changed:'🔄 Termin geändert oder abgesagt',
   reminder:'⏰ Erinnerung vor Anmeldeschluss (ohne Antwort oder „Vielleicht")',reminder_start:'🔔 Erinnerung 24 h vor Beginn (bei Zusage)',
-  ride:'🚗 Mitfahrer steigt bei mir ein oder aus',reserved:'🎟 Mir wird ein Platz im Auto reserviert'};
+  ride:'🚗 Mitfahrer steigt bei mir ein oder aus',reserved:'🎟 Mir wird ein Platz im Auto reserviert',
+  picked:'✅ Platz bestätigt oder doch Warteliste (Organisator vergibt)',spot:'🪑 Platz frei geworden (bei meinen Terminen)'};
 const NOTI27=['reminder_start','ride','reserved'];   // erst ab Migration 021 speicherbar
 const notiKinds=()=>Object.keys(NOTI).filter(k=>(k!=='post'||feat('board'))&&(k!=='invited'||feat('invites'))
-  &&(!NOTI27.includes(k)||brand.dbv>=27)&&(!['ride','reserved'].includes(k)||feat('rides')));
+  &&(!NOTI27.includes(k)||brand.dbv>=27)&&(!['picked','spot'].includes(k)||brand.dbv>=44)&&(!['ride','reserved'].includes(k)||feat('rides')));
 const CHAN={mail:'✉️ Mail',push:'📱 Push',bell:'🔔 Glocke'};
 const notiChans=()=>[...['mail','push'].filter(feat),...(brand.dbv>=29?['bell']:[])];   // Glocke ab Migration 023, ohne Schalter
 async function accountDialog(){
@@ -1095,7 +1101,7 @@ function viewList(mine){
       <label>Suche<input name="q" value="${esc(flt.q)}" placeholder="Titel, Ort …" type="search"></label>
       <label>Zeitraum<select name="when">${opts({upcoming:'Kommende',past:'Vergangene',all:'Alle',archive:'📦 Archiv'},flt.when)}</select></label>
       ${mine?'':`<fieldset><legend>Meine Antwort <span style="font-weight:400">– abwählen blendet aus</span></legend>
-        <div class="seg multi">${[['ja','✅ Dabei'],['vielleicht','❔ Vielleicht'],['offen','⏳ Noch offen'],['nein','❌ Abgesagt']]
+        <div class="seg multi">${[['ja','✅ Dabei'],['vielleicht','❔ Vielleicht'],...(db.events.some(e=>e.levels)?[['gemeldet','📝 Gemeldet']]:[]),['offen','⏳ Noch offen'],['nein','❌ Abgesagt']]
           .filter(([k])=>k!=='vielleicht'||feat('maybe')).map(([k,l])=>chip('st',k,l,flt.hideSt)).join('')}</div></fieldset>`}
       ${!mine&&db.invites.length?`<fieldset><legend>Anzeigen</legend><div class="seg">
         <label><input type="checkbox" name="inv" ${flt.inv?'checked':''}>🎯 Nur wo ich angefragt bin</label></div></fieldset>`:''}
@@ -1109,7 +1115,7 @@ function viewList(mine){
       return (flt.when==='archive'?arch:!arch)
         &&!flt.hideTypes.includes(e.type_id||'')
         &&(flt.when!=='upcoming'||lastDay(e)>=now)&&(flt.when!=='past'||lastDay(e)<now)
-        &&(mine?['ja','vielleicht'].includes(stat):!flt.hideSt.includes(stat))
+        &&(mine?['ja','vielleicht','gemeldet'].includes(stat):!flt.hideSt.includes(stat))
         &&(mine||!flt.inv||invitedIds(e.id).includes(me.id))
         &&hits(`${e.title} ${e.location} ${e.meet_place} ${e.desc} ${typeOf(e).name}`,q)});
     if(flt.when==='past')evs=evs.reverse();
@@ -1135,20 +1141,23 @@ function card(e){
   return `<a class="card ${lastDay(e)<today()?'past':''}" href="#event/${esc(e.id)}">
     <div class="row between">${badge(e)}<span class="muted small">${esc(fmt(e))}</span></div>
     <h3>${esc(e.title)}</h3>${e.location?`<div class="muted small">📍 ${esc(e.location)}</div>`:''}${meetText(e)?`<div class="muted small">🚩 Treffen ${esc(meetText(e))}</div>`:''}
-    <div class="chips">${can('view.yes')?`<span class="chip">✅ ${s.yes} dabei</span>`:''}${can('view.maybe')&&s.maybe?`<span class="chip">❔ ${s.maybe} vielleicht</span>`:''}
+    <div class="chips">${can('view.yes')?`<span class="chip">✅ ${s.yes} dabei</span>${e.levels?`<span class="chip">${closed(e)?'⏳':'📝'} ${s.wait} ${closed(e)?'auf der Warteliste':'gemeldet'}</span>`:''}`:''}${can('view.maybe')&&s.maybe?`<span class="chip">❔ ${s.maybe} vielleicht</span>`:''}
       ${t.rides&&can('view.yes')?`<span class="chip">🚗 ${s.free} Plätze frei</span>${s.open?`<span class="chip warn">🙋 ${s.open} suchen Mitfahrt</span>`:''}`:''}${dl}
       ${inv.length&&can('view.yes')?`<span class="chip">🎯 ${yesInv} von ${inv.length} zugesagt</span>`:''}
       ${mineInv?`<span class="chip ${x?'':'warn'}">🎯 Du bist angefragt</span>`:''}</div>
-    <div class="me ${x?'':'open'}">${x?`Du: ${STATUS[x.status]}${x.status==='ja'&&t.rides?' · '+rideText(x):''}${byText(x,me.id)}`:'Du hast noch nicht geantwortet'}</div></a>`;
+    <div class="me ${x?'':'open'}">${x?`Du: ${esc(statText(e,x))}${x.status==='ja'&&t.rides?' · '+rideText(x):''}${byText(x,me.id)}`:'Du hast noch nicht geantwortet'}</div></a>`;
 }
 
 // ---------- Termin ----------
 function viewEvent(id,forUser=me.id){
   const e=db.events.find(x=>x.id===id), t=typeOf(e), parts=db.parts[id]||{};
-  const mgr=can('parts.manage'), locked=closed(e)&&!mgr;
+  const mgr=can('parts.manage'), org=!!e.levels&&(mgr||canEdit(e));
   const resv=db.resv.filter(r=>r.event_id===id), myRes=t.rides&&resv.find(r=>r.user_id===forUser);
   let p=parts[forUser]||{status:'',ride:'self',seats:3,with:'',note:''};
   if(myRes&&p.status!=='ja')p={...p,ride:'need',with:myRes.driver_id};   // reservierter Platz ist vorbelegt
+  // Plätze vergibt der Organisator: nach dem Schluss noch absagen, mit Platz auch die Anreise ändern (check_part)
+  const got=!!e.levels&&p.status==='ja', cancel=!!e.levels&&closed(e)&&!mgr&&p.status==='gemeldet';
+  const locked=closed(e)&&!mgr&&!got;
   const noYes=full(e)&&p.status!=='ja'&&!mgr;   // wer schon zugesagt hat, bleibt drin
   const ok=u=>parts[u.id]?.status==='ja';
   const drivers=db.users.filter(u=>u.id!==forUser&&ok(u)&&parts[u.id].ride==='drive');
@@ -1164,18 +1173,34 @@ function viewEvent(id,forUser=me.id){
   const invBlock=inv.length?`<div class="card"><h3>🎯 Angefragt <span class="muted">(${inv.length})</span></h3>
     ${can('view.yes')?`<p class="muted small" style="margin:0 0 6px">${inv.filter(u=>parts[u.id]?.status==='ja').length} von ${inv.length} zugesagt</p>`:''}
     <ul class="people">${inv.map(u=>{const x=parts[u.id];
-      const st=x?STATUS[x.status]:allVisible?'<span class="warn">⏳ offen</span>':'<span class="muted">–</span>';
+      const st=x?esc(statText(e,x)):allVisible?'<span class="warn">⏳ offen</span>':'<span class="muted">–</span>';
       return `<li><b>${esc(u.name)}</b>${u.id===me.id?' <span class="muted">(du)</span>':''} <span class="small">· ${st}</span></li>`}).join('')}</ul></div>`:'';
-  const people=(can('view.yes')?group('ja','✅ Dabei'):'')+(can('view.maybe')?group('vielleicht','❔ Vielleicht'):'')+(can('view.no')?group('nein','❌ Abgesagt'):'')
+  const wish=x=>!t.rides?'':x.ride==='drive'?` · 🚗 kann fahren (${x.seats} Plätze)`:x.ride==='need'?' · 🙋 braucht Mitfahrt':'';
+  const byRank=(a,b)=>(parts[a.id].level||0)-(parts[b.id].level||0)||parts[a.id].at.localeCompare(parts[b.id].at);
+  const waitUl=e.levels&&!org&&can('view.yes')?e.levels.map((l,i)=>{const us=db.users.filter(u=>parts[u.id]?.status==='gemeldet'&&parts[u.id].level===i+1).sort(byRank);
+    return us.length?`<h4>${closed(e)?'⏳ Warteliste':'📝 Gemeldet'}: ${esc(l)} <span class="muted">(${us.length})</span></h4><ul class="people">${us.map(u=>
+      `<li><b>${esc(u.name)}</b><span class="muted small">${wish(parts[u.id])}</span></li>`).join('')}</ul>`:''}).join(''):'';
+  // Auswahl: Stufe, dann Zeitpunkt der Meldung; gespeichert werden nur die Änderungen (event_pick)
+  const pool=org?db.users.filter(u=>['ja','gemeldet'].includes(parts[u.id]?.status)).sort(byRank):[];
+  const pickBlock=org?`<form id="pick" class="card"><h3>🎟 Plätze vergeben <span class="muted" id="pickn"></span></h3>
+    <p class="muted small" style="margin:0 0 6px">${closed(e)?'Angehakt = hat einen Platz. Neu Bestätigte bekommen Bescheid, die übrigen bleiben auf der Warteliste.'
+      :'Auswählen kannst du nach dem Anmeldeschluss.'} Reihenfolge: Stufe, dann Zeitpunkt der Meldung.</p>
+    <ul class="people">${pool.map(u=>{const x=parts[u.id];
+      return `<li><label class="check">${closed(e)?`<input type="checkbox" name="pick" value="${esc(u.id)}" ${x.status==='ja'?'checked':''}>`:''}
+        <span><b>${esc(u.name)}</b> <span class="chip">${esc(levelText(e,x)||'eingetragen')}</span>
+        <span class="muted small">${x.at?esc(fmtDT(x.at)):''}${wish(x)}${x.note?` · „${esc(x.note)}“`:''}</span></span></label></li>`}).join('')
+      ||'<li class="muted">Noch keine Meldungen.</li>'}</ul>
+    ${closed(e)&&pool.length?'<div style="margin-top:12px"><button>Auswahl speichern</button></div>':''}<p class="err" id="pickerr"></p></form>`:'';
+  const people=(can('view.yes')||org?group('ja',e.levels?'✅ Platz bestätigt':'✅ Dabei'):'')+waitUl+(can('view.maybe')?group('vielleicht','❔ Vielleicht'):'')+(can('view.no')||org?group('nein','❌ Abgesagt'):'')
     +(none.length?`<h4>⏳ Noch keine Antwort <span class="muted">(${none.length})</span></h4><p class="muted small">${none.map(u=>esc(u.name)).join(', ')}</p>`:'');
   const open=db.users.filter(u=>ok(u)&&parts[u.id].ride==='need'&&!parts[u.id].with);
   // Fahrer reserviert Plätze – auch für Personen ohne Antwort; Server prüft Plätze und Rechte (check_reservation)
   const drv=t.rides&&(forUser===me.id||mgr)&&parts[forUser]?.status==='ja'&&parts[forUser].ride==='drive';
   const cand=db.users.filter(u=>{const x=parts[u.id];return u.id!==forUser&&!resv.some(r=>r.user_id===u.id)
-    &&(!x||x.status==='vielleicht'||(x.status==='ja'&&x.ride==='need'&&!x.with))});
+    &&((!e.levels&&(!x||x.status==='vielleicht'))||(x?.status==='ja'&&x.ride==='need'&&!x.with))});
   const resBlock=drv?`<div class="card"><h3>🎟 Plätze reservieren</h3>
-    <p class="muted small" style="margin:0 0 6px">Auch für Personen, die noch nicht geantwortet haben. Sagen sie zu, fahren sie
-      ${forUser===me.id?'bei dir':'bei '+esc(userById(forUser)?.name)} mit; sagen sie ab, wird der Platz wieder frei. Wer schon zugesagt hat und Mitfahrt sucht, fährt sofort mit.</p>
+    <p class="muted small" style="margin:0 0 6px">${e.levels?'Für Personen mit bestätigtem Platz, die Mitfahrt suchen – sie fahren sofort mit.':`Auch für Personen, die noch nicht geantwortet haben. Sagen sie zu, fahren sie
+      ${forUser===me.id?'bei dir':'bei '+esc(userById(forUser)?.name)} mit; sagen sie ab, wird der Platz wieder frei. Wer schon zugesagt hat und Mitfahrt sucht, fährt sofort mit.`}</p>
     <ul class="people">${resv.filter(r=>r.driver_id===forUser).map(r=>`<li><b>${esc(userById(r.user_id)?.name||'?')}</b>
       <button type="button" class="sec small" data-resdel="${esc(r.user_id)}" title="Reservierung zurücknehmen" aria-label="Reservierung zurücknehmen">✕</button></li>`).join('')}</ul>
     ${free(parts,forUser,null,resv)<1?'<p class="muted small">Kein Platz mehr frei.</p>'
@@ -1193,12 +1218,16 @@ function viewEvent(id,forUser=me.id){
   <form id="pf" class="card" style="margin:0"><h3>${forUser===me.id?'Deine Teilnahme':'Teilnahme von '+esc(userById(forUser)?.name)}</h3>
     ${mgr?`<label>Eintragen für<select name="for">${db.users.map(u=>`<option value="${esc(u.id)}" ${u.id===forUser?'selected':''}>${esc(u.name)}</option>`).join('')}</select></label>`:''}
     ${parts[forUser]?`<div>${byText(parts[forUser],forUser)}</div>`:''}
-    ${locked?'<div class="notice">🔒 Anmeldeschluss vorbei – Änderungen nur noch über einen Organisator.</div>':''}
+    ${cancel?`<div class="notice">${esc(statText(e,p))} – der Organisator vergibt die Plätze – du bekommst Bescheid, wenn du einen hast.
+      <button type="button" class="sec small" id="giveup">Absagen</button></div>`
+      :locked?'<div class="notice">🔒 Anmeldeschluss vorbei – Änderungen nur noch über einen Organisator.</div>':''}
+    ${e.levels&&!closed(e)&&!got?'<div class="notice">🎟 Die Plätze vergibt der Organisator nach dem Anmeldeschluss. Sag, wie wichtig es dir ist.</div>':''}
     ${noYes?'<div class="notice">🔒 Ausgebucht – keine weiteren Zusagen möglich.</div>':''}
     ${myRes?`<div class="notice">🎟 ${esc(userById(myRes.driver_id)?.name||'Jemand')} hat ${forUser===me.id?'dir':'hier'} einen Platz im Auto reserviert${
       p.status==='ja'?'':' – mit „Dabei" fährst du mit'}. ${forUser===me.id||mgr?'<button type="button" class="sec small" id="resno">Ablehnen</button>':''}</div>`:''}
     <fieldset ${locked?'disabled':''}>
-      <fieldset><legend>Bist du dabei?</legend>${seg('status',{ja:'✅ Dabei',...(feat('maybe')||p.status==='vielleicht'?{vielleicht:'❔ Vielleicht'}:{}),nein:'❌ Nein'},p.status)}</fieldset>
+      <fieldset><legend>Bist du dabei?</legend>${e.levels?seg('status',{...(got?{ja:'✅ Platz bestätigt'}:Object.fromEntries(e.levels.map((l,i)=>[i+1,esc(l)]))),nein:got?'❌ Platz abgeben':'❌ Nein'},
+        p.status==='gemeldet'?String(p.level):p.status):seg('status',{ja:'✅ Dabei',...(feat('maybe')||p.status==='vielleicht'?{vielleicht:'❔ Vielleicht'}:{}),nein:'❌ Nein'},p.status)}</fieldset>
       ${t.rides?`<fieldset data-ja><legend>Anreise</legend>${seg('ride',RIDE,p.ride)}</fieldset>
       <label data-drive>Freie Plätze (ohne Fahrer)<input type="number" name="seats" min="1" max="50" value="${p.seats||3}"></label>
       <label data-need>Mitfahren bei<select name="with"><option value="">– noch offen –</option>${drivers.map(u=>{const f=free(parts,u.id,forUser,resv);
@@ -1207,7 +1236,7 @@ function viewEvent(id,forUser=me.id){
       <div style="margin-top:14px"><button>Speichern</button></div>
     </fieldset><p class="err" id="err"></p></form>
   <div>
-    ${resBlock}${invBlock}<div class="card"><h3>Teilnehmer</h3>${people||'<p class="muted">Keine Teilnehmer sichtbar.</p>'}</div>
+    ${pickBlock}${resBlock}${invBlock}<div class="card"><h3>Teilnehmer</h3>${people||'<p class="muted">Keine Teilnehmer sichtbar.</p>'}</div>
     ${t.rides&&can('view.yes')?`<div class="card"><h3>Fahrgemeinschaften</h3>
       ${db.users.filter(u=>ok(u)&&parts[u.id].ride==='drive').map(u=>{const r=db.users.filter(x=>ok(x)&&parts[x.id].with===u.id);
         const rs=resv.filter(x=>x.driver_id===u.id).map(x=>esc(userById(x.user_id)?.name||'?'));
@@ -1218,12 +1247,30 @@ function viewEvent(id,forUser=me.id){
   $('#ics').onclick=()=>dlIcs(e);
   const f=$('#pf'), el=f.elements;
   const sync=()=>{if(!t.rides)return;const st=el.status.value, r=el.ride.value;
-    f.querySelector('[data-ja]').hidden=st!=='ja';
-    f.querySelector('[data-drive]').hidden=!(st==='ja'&&r==='drive');
+    const come=st==='ja'||st>0;   // Zahl = gemeldete Stufe: Anreise ja, Fahrer erst nach der Bestätigung
+    f.querySelector('[data-ja]').hidden=!come;
+    f.querySelector('[data-drive]').hidden=!(come&&r==='drive');
     f.querySelector('[data-need]').hidden=!(st==='ja'&&r==='need')};
   sync();
   f.onchange=ev=>ev.target.name==='for'?viewEvent(id,ev.target.value):sync();
   f.onsubmit=ev=>{ev.preventDefault();saveParticipation(id,mgr?el.for.value:me.id,el,f.querySelector('button:not([type=button])'))};
+  $('#giveup')?.addEventListener('click',async()=>{if(!await yes('Wirklich absagen? Danach kannst du dich nicht mehr melden.','Absagen'))return;
+    const {error}=await sb.from('parts').update({status:'nein'}).eq('event_id',id).eq('user_id',me.id);
+    if(error)return showErr(error.message); await loadAll(); viewEvent(id)});
+  const pk=$('#pick');
+  if(pk){const boxes=()=>[...pk.querySelectorAll('[name=pick]')];
+    const cnt=()=>$('#pickn').textContent=closed(e)?`(${boxes().filter(c=>c.checked).length} von ${pool.length})`:`(${pool.length} gemeldet)`;
+    cnt(); pk.onchange=cnt;
+    pk.onsubmit=async ev=>{ev.preventDefault();
+      const ch=boxes().filter(c=>c.checked!==(parts[c.value].status==='ja')), add_=ch.filter(c=>c.checked).map(c=>c.value), del_=ch.filter(c=>!c.checked).map(c=>c.value);
+      if(!ch.length)return;
+      const names=l=>l.map(u=>userById(u).name).join(', ');
+      if(!await yes([add_.length&&'Platz bestätigen: '+names(add_),del_.length&&'Zurück auf die Warteliste: '+names(del_)].filter(Boolean).join('\n'),'Speichern'))return;
+      const btn=pk.querySelector('button'); btn.disabled=true;
+      const {data,error}=await sb.rpc('event_pick',{eid:id,add_,del_}); btn.disabled=false;
+      if(error){$('#pickerr').textContent=de(error.message);return}
+      await loadAll(); viewEvent(id,forUser);
+      if(data<ch.length)say('Jemand hat inzwischen abgesagt oder die Auswahl wurde woanders geändert – bitte die Liste prüfen.')}}
   const resDo=async q=>{const {error}=await q; if(error)return showErr(error.message); await loadAll(); viewEvent(id,forUser)};
   const resDel=uid=>resDo(sb.from('ride_reservations').delete().eq('event_id',id).eq('user_id',uid));
   $('#resadd')?.addEventListener('click',()=>resDo(sb.from('ride_reservations').insert({event_id:id,driver_id:forUser,user_id:$('#resu').value})));
@@ -1233,8 +1280,14 @@ function viewEvent(id,forUser=me.id){
 async function saveParticipation(evId,userId,el,btn){
   btn.disabled=true;
   try{
-    const {error}=await sb.from('parts').upsert({event_id:evId,user_id:userId,status:el.status.value,ride:el.ride?.value||'self',
-      seats:parseInt(el.seats?.value,10)||0,with_id:el.with?.value||null,note:el.note.value.trim()||null});
+    const e=db.events.find(x=>x.id===evId), st=el.status.value, old=db.parts[evId]?.[userId];
+    if(e.levels&&old?.status==='ja'&&st==='nein'&&!await yes('Platz wirklich abgeben? Zurück geht es nur über den Organisator.','Platz abgeben'))return;
+    const row={status:st>0?'gemeldet':st,ride:el.ride?.value||'self',
+      seats:parseInt(el.seats?.value,10)||0,with_id:el.with?.value||null,note:el.note.value.trim()||null};
+    if(e.levels)row.level=parseInt(st,10)||null;   // ohne 038 nicht mitschicken
+    // Vorhandenes bei Stufen ändern statt upsert: das würde in der DB erst als neue Meldung geprüft (Anmeldeschluss, Auswahl)
+    const {error}=await (e.levels&&old?sb.from('parts').update(row).eq('event_id',evId).eq('user_id',userId)
+      :sb.from('parts').upsert({event_id:evId,user_id:userId,...row}));
     if(error)return showErr(error.message);  // Kapazitäts-/Fristfehler kommen vom Trigger
     await loadAll();viewEvent(evId,userId);
   }catch(e){showErr(e.message)}finally{btn.disabled=false}
@@ -1249,7 +1302,13 @@ function viewEdit(id){
     <div class="row"><label>Datum<input type="date" name="date" required value="${esc(e.date)}"></label><label>Uhrzeit<input type="time" name="time" value="${esc(e.time)}"></label></div>
     <div class="row"><label>Ende – Datum (optional, mehrtägig)<input type="date" name="end_date" value="${esc(e.end_date||'')}"></label><label>Ende – Uhrzeit (optional)<input type="time" name="end_time" value="${esc(e.end_time||'')}"></label></div>
     <div class="row"><label>Anmeldeschluss (optional)<input type="datetime-local" name="deadline" value="${e.deadline?esc(toLocalInput(e.deadline)):''}"></label>
-      <label>Max. Teilnehmer (optional)<input type="number" name="max" min="1" max="10000" value="${e.max_parts??''}" placeholder="unbegrenzt"></label></div>
+      <label data-max>Max. Teilnehmer (optional)<input type="number" name="max" min="1" max="10000" value="${e.max_parts??''}" placeholder="unbegrenzt"></label></div>
+    ${sw('pick','1','🎟 Plätze vergibt der Organisator',!!e.levels)}
+    <fieldset data-levels><legend>Stufen zur Auswahl – oben = höchster Vorrang</legend>
+      <p class="muted small" style="margin:0 0 6px">Statt „Dabei/Vielleicht" meldet man sich mit einer Stufe, z. B. „Unbedingt", „Gerne", „Nur wenn Platz frei".
+        Nach dem Anmeldeschluss wählst du aus, wer einen Platz bekommt. Leere Felder fallen weg.</p>
+      ${Array.from({length:MAX_LEVELS},(_,i)=>`<input name="lvl" maxlength="30" aria-label="Stufe ${i+1}" placeholder="Stufe ${i+1} (leer = entfällt)" style="margin-top:6px"
+        value="${esc(e.levels?e.levels[i]||'':'Wert '+(i+1))}">`).join('')}</fieldset>
     ${e.id?sw('arch','1','📦 Im Archiv (taucht nur noch unter „Archiv" auf)',!!e.archived_at):''}
     ${feat('invites')?`<details style="margin-top:14px" ${myInv.length?'open':''}><summary style="cursor:pointer;font-weight:600;font-size:14px">
       🎯 Angefragt${myInv.length?` (${myInv.length})`:''} <span class="muted" style="font-weight:400">– optional, wenn du von bestimmten Personen eine Antwort erwartest</span></summary>
@@ -1265,6 +1324,8 @@ function viewEdit(id){
     ${mediaField(pics,MAX_MEDIA-pics.length)}
     <div class="row between" style="margin-top:16px"><button>Speichern</button>${e.id?'<button type="button" class="danger" id="del">Löschen</button>':''}</div><p class="err" id="err"></p></form>`;
   const f=$('#ef'), own=[...new Set(db.events.flatMap(x=>[x.location,x.meet_place]).filter(Boolean))].sort();
+  const modeSync=()=>{const on=f.elements.pick.checked;f.querySelector('[data-levels]').hidden=!on;f.querySelector('[data-max]').hidden=on;f.elements.deadline.required=on};
+  modeSync();f.elements.pick.onchange=modeSync;
   addrPick(f.elements.location,own);addrPick(f.elements.meet_place,own);
   exPick(f,'ig','iu','ix',myInv.filter(x=>x.exclude).map(x=>x.user_id));
   f.onclick=async ev=>{const b=ev.target.closest('[data-mdel]');if(!b)return;
@@ -1276,7 +1337,11 @@ function viewEdit(id){
     const row={title:v.title.trim(),type_id:v.type_id||null,date:v.date,time:v.time||null,deadline:v.deadline?new Date(v.deadline).toISOString():null,
       location:v.location.trim()||null,descr:v.desc.trim()||null};
     // nur mitschicken, wenn genutzt – sonst scheitert jedes Speichern, solange 017 fehlt
-    if(v.max||e.max_parts!=null)row.max_parts=v.max?parseInt(v.max,10):null;
+    const pick=f.elements.pick.checked, levels=new FormData(f).getAll('lvl').map(l=>l.trim()).filter(Boolean);
+    if(pick&&!v.deadline)return showErr('Bitte einen Anmeldeschluss angeben – danach vergibst du die Plätze.');
+    if(pick&&!levels.length)return showErr('Bitte mindestens eine Stufe angeben.');
+    if(pick||e.levels)row.levels=pick?levels:null;   // ohne 038 nicht mitschicken
+    if(v.max||e.max_parts!=null)row.max_parts=v.max&&!pick?parseInt(v.max,10):null;
     if(v.end_time||e.end_time)row.end_time=v.time&&v.end_time||null;   // „bis" nur mit Uhrzeit; ohne 027 nicht mitschicken
     if(v.end_date&&v.end_date<v.date)return showErr('Das Ende liegt vor dem Beginn.');
     if(v.meet_place.trim()||e.meet_place)row.meet_place=v.meet_place.trim()||null;   // ohne 029 nicht mitschicken
@@ -2002,7 +2067,8 @@ function tabSettings(){
 }
 
 // Backup: im Betreiber-Bereich das Komplett-Backup, in der Verwaltung das des aktuellen Clubs (Inhaber/Support, v43)
-function tabBackup(inClub){
+async function tabBackup(inClub){
+  const clubs=inClub?[]:(await sb.rpc('clubs_admin')).data||[];
   const nm=inClub?'Club-Backup':'Komplett-Backup';
   return {html:`<div class="card narrow" style="margin:0">
     <h3>💾 ${nm} herunterladen</h3>
@@ -2021,6 +2087,9 @@ function tabBackup(inClub){
       :`<p class="muted small"><b>Überschreibt alles</b> mit dem Stand aus der Datei: alle Clubs, Termine, Zusagen, Beiträge, Umfragen,
         Vorschläge, Gruppen, Rollen und Rechte, Termin-Arten, Einstellungen und Log. Konten, die es seitdem nicht mehr gibt, kommen
         nicht zurück – ihre Zusagen und Stimmen fehlen dann. Geht nur mit einem Komplett-Backup vom gleichen Datenbank-Stand.</p>`}
+      ${clubs.length?`<label>Was einspielen?<select id="bkclub"><option value="">Alles (alle Clubs)</option>${clubs.map(c=>`<option value="${esc(c.id)}">Nur „${esc(c.name)}“</option>`).join('')}</select></label>
+        <p class="muted small">Nur ein Club: Die übrigen Clubs bleiben unberührt. In diesem Club bleiben Inhaber, Club-Nummer, Support-Zugang,
+          Einladungslinks und Log; Rollen bekommen nur Personen zurück, die jetzt noch im Club sind.</p>`:''}
       <div class="row"><input type="file" id="bkfile" accept=".json,application/json" style="flex:1">
         <button type="button" class="danger" id="bkup">Einspielen</button></div>
     <p id="bkmsg" class="muted small"></p></div>`,
@@ -2043,10 +2112,12 @@ function tabBackup(inClub){
       if(inClub&&b.kind!=='club')return msg('Das ist ein Komplett-Backup – einspielen kann es nur der Betreiber im Betreiber-Bereich.');
       if(!inClub&&b.kind==='club')return msg('Das ist ein Club-Backup – einspielen im Club unter Verwaltung → Backup.');
       if(inClub&&b.club!==club)return msg(`Das Backup gehört zu einem anderen Club (${b.club_name||'?'}). Einspielen geht nur in denselben Club.`);
-      if(!await yes(`${nm} vom ${fmtDT(b.created_at)} einspielen?\n\n${inClub?'Alle Inhalte dieses Clubs werden':'Alles Aktuelle wird'} überschrieben – auch Rollen und Rechte. `
+      const one=clubs.find(c=>c.id===$('#bkclub')?.value);
+      if(one&&!b.tables?.clubs?.some(c=>c.id===one.id))return msg(`Der Club „${one.name}“ ist in diesem Backup nicht enthalten.`);
+      if(!await yes(`${nm} vom ${fmtDT(b.created_at)} einspielen?\n\n${one?`Alle Inhalte des Clubs „${one.name}“ werden`:inClub?'Alle Inhalte dieses Clubs werden':'Alles Aktuelle wird'} überschrieben – auch Rollen und Rechte. `
         +'Das lässt sich nicht rückgängig machen. Vorher am besten selbst ein Backup herunterladen.','Einspielen'))return;
       u.disabled=true;
-      const {data,error}=await (inClub?sb.rpc('backup_club_import',{c:club,b}):sb.rpc('backup_import',{b})); u.disabled=false;
+      const {data,error}=await (inClub||one?sb.rpc('backup_club_import',{c:one?.id||club,b}):sb.rpc('backup_import',{b})); u.disabled=false;
       if(error)return msg(error.message);
       await say(`Backup eingespielt (${data} Einträge).`);
       await loadBrand(); render()};
@@ -2271,7 +2342,7 @@ const FIELDS={title:'Titel',type_id:'Art',date:'Datum',time:'Uhrzeit',end_time:'
   label:'Antwort',at:'Termin-Vorschlag',pos:'Reihenfolge',group_id:'Gruppe',user_id:'Person',post_id:'Beitrag',
   url:'Datei',mfa_required:'Zwei-Faktor-Pflicht',first_name:'Vorname',last_name:'Nachname',nick:'Spitzname',
   features:'Schalter',reply_anon_allowed:'Anonyme Antworten erlaubt',exclude:'Ausgenommen',approvable:'Von Freigebern vergebbar',
-  driver_id:'Fahrer',icon_url:'App-Symbol'};
+  driver_id:'Fahrer',icon_url:'App-Symbol',levels:'Stufen (Organisator vergibt Plätze)'};
 function val(k,v){
   if(v==null||v==='')return '–';
   if(k==='role_id')return roleById(v)?.name||'(gelöschte Rolle)';
@@ -2286,6 +2357,7 @@ function val(k,v){
   if(k==='audience')return v==='all'?'Alle':'Nur bestimmte';
   if(k==='kind')return {single:'Eine Antwort',multi:'Mehrfachauswahl',dates:'Terminfindung'}[v]||v;
   if(k==='theme')return THEMES[v]||v;
+  if(k==='levels')return v.join(' / ');
   if(k==='perms')return v.map(p=>PERMS[p]||p).join(', ')||'keine';
   if(typeof v==='boolean')return v?'ja':'nein';
   return String(v);
@@ -2293,7 +2365,7 @@ function val(k,v){
 function details(l){
   const o=l.old||{}, n=l.new||{};
   let s='';
-  if(l.tbl==='parts'&&l.op!=='DELETE')s=[STATUS[n.status],n.status==='ja'&&n.ride!=='self'&&RIDE[n.ride]+(n.ride==='drive'?` (${n.seats} Plätze)`:'')+(n.with_id?` bei ${val('with_id',n.with_id)}`:''),n.note&&`„${n.note}“`].filter(Boolean).join(' · ');
+  if(l.tbl==='parts'&&l.op!=='DELETE')s=[STATUS[n.status]+(n.status==='gemeldet'?` (Stufe ${n.level})`:''),n.status==='ja'&&n.ride!=='self'&&RIDE[n.ride]+(n.ride==='drive'?` (${n.seats} Plätze)`:'')+(n.with_id?` bei ${val('with_id',n.with_id)}`:''),n.note&&`„${n.note}“`].filter(Boolean).join(' · ');
   else if(l.tbl==='profiles'&&l.op==='INSERT')s='registriert';
   else if(l.op==='UPDATE')s=Object.keys(n).filter(k=>FIELDS[k]&&JSON.stringify(o[k])!==JSON.stringify(n[k])).map(k=>`${FIELDS[k]}: ${val(k,o[k])} → ${val(k,n[k])}`).join('; ');
   else if(l.tbl==='roles'&&l.op==='INSERT')s='Rechte: '+val('perms',n.perms);
