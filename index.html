@@ -795,7 +795,7 @@ async function viewNoClub(){
 // ---------- Zwei-Faktor-Anmeldung ----------
 // Supabase prüft den Code; die DB-Regeln sehen die erreichte Stufe im Token (aal1 / aal2).
 const factors=async()=>((await sb.auth.mfa.listFactors()).data?.totp||[]).filter(f=>f.status==='verified');
-const NEED_DB=44;   // bei jeder neuen Migration hier UND in der Migration hochzählen
+const NEED_DB=45;   // bei jeder neuen Migration hier UND in der Migration hochzählen
 let dbState={v:null,ok:true,missing:[]};
 async function checkDb(){
   // db_check() legt pruefen.sql an und nennt jede fehlende Datei einzeln – genauer als die Versionsnummer,
@@ -1369,7 +1369,7 @@ function viewEdit(id){
     if(files.length){
       if(files.length>MAX_MEDIA-pics.length)return showErr(`Höchstens ${MAX_MEDIA} Bilder/Dokumente pro Termin.`);
       const up=await uploadMedia(files,'event_id',data.id,pics.length);
-      if(up.err)return showErr(up.err);
+      if(up.err)await say('Der Termin ist gespeichert, aber ohne die neuen Dateien: '+de(up.err));
     }
     location.hash=e.id?'event/'+data.id:'events';};   // neu angelegt -> zurück in die Übersicht
   if(e.id)$('#del').onclick=async()=>{if(!await yes(`"${e.title}" mit allen Zusagen löschen?`,'Löschen'))return;
@@ -1608,7 +1608,7 @@ async function savePost(p,oldPoll,oldOpts,f,kind,pics){
     if(files.length){
       if(files.length>MAX_MEDIA-pics.length)return showErr(`Höchstens ${MAX_MEDIA} Bilder/Dokumente pro Beitrag.`);
       const up=await uploadMedia(files,'post_id',id,pics.length);
-      if(up.err)return showErr(up.err);
+      if(up.err)await say('Der Beitrag wird ohne die neuen Dateien gespeichert: '+de(up.err));
     }
     await sb.from('post_targets').delete().eq('post_id',id);
     if(audience==='some'){
@@ -1859,13 +1859,20 @@ async function shrink(file,max=1600,q=.82){
   const blob=await new Promise(res=>c.toBlob(res,'image/jpeg',q));
   return blob||file;
 }
+// Speicherlimit je Club: vorher fragen, weil die Regel am Speicher nur „voll" kennt (und eine unklare Meldung liefert)
+const FULL='Der Speicher des Clubs ist voll. Bitte einen Admin, unter Verwaltung → Speicher Platz zu schaffen.';
+const fits=async bytes=>!(brand.dbv>=45)||(await sb.rpc('club_storage_fits',{c:club,bytes})).data!==false;
+const mb=b=>(b/1048576).toLocaleString('de-DE',{maximumFractionDigits:b<10485760?1:0})+' MB';
 async function uploadMedia(files,key,id,startPos){
-  const rows=[];
+  const rows=[], todo=[];
   for(const f of files){
     const doc=!isPic(f), mb=doc?MAX_DOC_MB:MAX_MB;
     if(doc&&!DOC_EXT[extOf(f.name)])return {err:`„${f.name}": Dieser Dateityp geht nicht (PDF, Word, Excel, PowerPoint, OpenOffice, Text, CSV).`};
     if(f.size>mb*1024*1024)return {err:`„${f.name}" ist größer als ${mb} MB.`};
-    const blob=doc?f:await shrink(f);
+    todo.push({f,doc,blob:doc?f:await shrink(f)});
+  }
+  if(!await fits(todo.reduce((s,x)=>s+x.blob.size,0)))return {err:FULL};
+  for(const {f,doc,blob} of todo){
     const ext=doc?extOf(f.name):blob.type==='image/jpeg'?'jpg':(extOf(f.name).replace(/[^a-z0-9]/g,'').slice(0,5)||'jpg');
     const path=clubPath(`${id}/${Date.now()}-${rows.length}.${ext}`);   // Ordner = Club (Speicher-Regeln, v37)
     const up=await sb.storage.from('media').upload(path,blob,{contentType:doc?DOC_EXT[ext]:(blob.type||f.type||undefined)});
@@ -1959,6 +1966,7 @@ async function pickImage(f,name,maxKB,current){
   const file=f.elements[name].files[0];
   if(!file||!file.size)return {url:current};
   if(file.size>maxKB*1024)return {err:`Datei zu groß (max. ${maxKB>=1000?(maxKB/1000)+' MB':maxKB+' KB'}).`};
+  if(!await fits(file.size))return {err:FULL};
   const ext=(file.name.split('.').pop()||'png').toLowerCase().replace(/[^a-z0-9]/g,'').slice(0,5)||'png';
   const path=clubPath(`${name}-${Date.now()}.${ext}`);   // neuer Name statt überschreiben – sonst zeigt der CDN-Cache das alte Bild
   const up=await sb.storage.from('branding').upload(path,file,{contentType:file.type||undefined});
@@ -2124,13 +2132,16 @@ async function tabBackup(inClub){
   }};
 }
 
+let cleaned={};
 async function viewAdmin(tab){
+  // Fälliges (30 Tage) nebenbei wegräumen, einmal je Club und Seitenaufruf; ein Fehler stört hier nicht
+  if(can('users.manage')&&brand.dbv>=45&&!cleaned[club]){cleaned[club]=1;cleanStorage(false).catch(()=>{})}
   const TABS=[['users','Benutzer',can('users.approve')||can('users.manage')],['roles','Rollen',can('users.manage')],
     ['groups','Gruppen',can('groups.manage')],['types','Termin-Arten',can('settings.events')],
     ['settings','Einstellungen',SET_PERMS.some(can)],
-    ['log','Log',can('log.view')],['backup','Backup',allRights()]].filter(x=>x[2]);
+    ['storage','Speicher',can('users.manage')&&brand.dbv>=45],['log','Log',can('log.view')],['backup','Backup',allRights()]].filter(x=>x[2]);
   if(!TABS.some(x=>x[0]===tab))tab=TABS[0][0];
-  const body=await {users:tabUsers,roles:tabRoles,groups:tabGroups,types:tabTypes,settings:tabSettings,log:tabLog,backup:()=>tabBackup(true)}[tab]();
+  const body=await {users:tabUsers,roles:tabRoles,groups:tabGroups,types:tabTypes,settings:tabSettings,storage:tabStorage,log:tabLog,backup:()=>tabBackup(true)}[tab]();
   app.innerHTML=`<div class="head"><h2>Verwaltung</h2></div><nav class="subnav">${TABS.map(([k,l])=>`<a href="#admin/${k}" class="${k===tab?'on':''}">${l}</a>`).join('')}</nav>
     <p class="err" id="err"></p>${body.html}`;
   body.init?.();
@@ -2266,8 +2277,9 @@ async function viewOp(tab){
 }
 // Clubs anlegen (Standardrollen + Inhaber per E-Mail), Inhaber ändern, Nachrichten an den Betreiber
 async function tabClubs(){
-  const [{data:msgs,error},{data:blk,error:e2},{data:cls,error:e3}]=await Promise.all([sb.from('operator_messages').select('*').order('created_at',{ascending:false}),
-    sb.from('operator_blocks').select('*').order('created_at'),sb.rpc('clubs_admin')]);
+  const [{data:msgs,error},{data:blk,error:e2},{data:cls,error:e3},{data:sto}]=await Promise.all([sb.from('operator_messages').select('*').order('created_at',{ascending:false}),
+    sb.from('operator_blocks').select('*').order('created_at'),sb.rpc('clubs_admin'),sb.rpc('clubs_storage')]);
+  const st=id=>(sto||[]).find(x=>x.id===id);
   if(error||e2||e3)throw error||e2||e3;
   const blocked=id=>blk.some(x=>x.user_id===id);
   const cl=id=>cls.find(c=>c.id===id)?.name||'(Club gelöscht)';
@@ -2284,8 +2296,9 @@ async function tabClubs(){
     <div class="card"><h3>Clubs</h3><div id="cll">${cls.map(c=>`<div class="item"><div><b>${esc(c.name)}</b>
       ${c.support?' <span class="chip">🛟 Support an</span>':''}<div class="muted small">Nummer ${esc(c.number)} ·
       ${c.owner_name?`👑 ${esc(c.owner_name)} <a href="mailto:${esc(c.owner_email)}">${esc(c.owner_email)}</a>`:'👑 noch kein Inhaber'}
-      ${c.invite_email?` · Link offen für <b>${esc(c.invite_email)}</b>`:''}</div></div>
+      ${c.invite_email?` · Link offen für <b>${esc(c.invite_email)}</b>`:''}</div>${st(c.id)?usage(st(c.id).used,st(c.id).limit_mb):''}</div>
       <div class="act">${c.invite_code?`<button type="button" class="sec" data-owncopy="${esc(c.invite_code)}" title="Inhaber-Link kopieren" aria-label="Inhaber-Link kopieren">📋</button>`:''}
+        ${st(c.id)?`<button type="button" class="sec" data-setmb="${esc(c.id)}" title="Speicherlimit ändern" aria-label="Speicherlimit von ${esc(c.name)} ändern">🗄</button>`:''}
         <button type="button" class="sec" data-setowner="${esc(c.id)}" data-name="${esc(c.name)}" title="Club-Inhaber ändern" aria-label="Inhaber von ${esc(c.name)} ändern">👑</button></div></div>`).join('')
       ||'<p class="muted">Noch keine Clubs.</p>'}</div>
     <form id="cf" style="margin-top:12px"><div class="row" style="align-items:flex-end">
@@ -2305,6 +2318,11 @@ async function tabClubs(){
       const {error}=await sb.from('operator_messages').delete().eq('id',b.dataset.opdel); error?showErr(error.message):render()};
     $('#cll').onclick=async ev=>{
       const c=ev.target.closest('button[data-owncopy]'); if(c)return copyLink(ownUrl(c.dataset.owncopy));
+      const m=ev.target.closest('button[data-setmb]');
+      if(m){const id=m.dataset.setmb;
+        if(!await ask(`<h3>Speicherlimit von „${esc(cl(id))}“</h3><label>MB<input type="number" id="stmb" min="0" max="1000000" value="${st(id).limit_mb}"></label>
+          <p class="muted small">Alle Clubs zusammen: ${mb(sto.reduce((s,x)=>s+x.used,0))} belegt, ${sto.reduce((s,x)=>s+x.limit_mb,0).toLocaleString('de-DE')} MB vergeben.</p>`,'Speichern'))return;
+        const {error}=await sb.rpc('club_storage_set',{c:id,mb:parseInt(askd.querySelector('#stmb').value,10)}); return error?showErr(error.message):render()}
       const o=ev.target.closest('button[data-setowner]'); if(!o)return;
       if(!await ask(`<h3>Club-Inhaber von „${esc(o.dataset.name)}“</h3><label>E-Mail-Adresse<input type="email" id="owem" maxlength="200"></label>`,'Festlegen'))return;
       const {data,error}=await sb.rpc('club_owner_set',{c:o.dataset.setowner,em:askd.querySelector('#owem').value.trim()});
@@ -2322,6 +2340,36 @@ function tabRoles(){
   const mine=r=>r.perms.every(can);
   return {html:`<div class="card"><div class="row between"><p class="muted small" style="margin:0">Der Club-Inhaber hat immer alle Rechte.</p><button data-new="role">+ Neue Rolle</button></div>
     ${db.roles.map(r=>`<div class="item"><div><b>${esc(r.name)}</b>${r.mfa_required?' <span class="chip">🔐 2FA Pflicht</span>':''}${r.approvable?' <span class="chip">🔓 Freigeber dürfen vergeben</span>':''}<div class="muted small">${r.perms.length} Rechte · ${n(r.id)} ${n(r.id)===1?'Person':'Personen'}</div></div>${mine(r)?menu('role',r.id):'<span class="muted small">nur Club-Inhaber</span>'}</div>`).join('')}</div>`};
+}
+// Verwaiste Dateien löschen: was, bestimmt der Server; gelöscht wird über die Storage-API (per SQL bliebe die Datei liegen)
+async function cleanStorage(all_){
+  const {data,error}=await sb.rpc('club_storage_trash',{c:club,all_}); if(error)return error.message;
+  for(const b of ['media','branding']){
+    const l=(data||[]).filter(x=>x.bucket===b).map(x=>x.name);
+    if(l.length){const {error}=await sb.storage.from(b).remove(l); if(error)return error.message}}
+}
+const usage=(used,limit)=>{const p=limit?Math.round(used/(limit*1048576)*100):100;
+  return `<progress max="100" value="${Math.min(p,100)}" style="width:100%" aria-label="Speicher belegt"></progress>
+    <div class="small ${p>=80?'warn':'muted'}">${mb(used)} von ${limit.toLocaleString('de-DE')} MB belegt (${p} %)</div>`};
+async function tabStorage(){
+  const {data,error}=await sb.rpc('club_storage',{c:club}); if(error)throw error;
+  const s=data?.[0]; if(!s)return {html:'<p class="muted">Keine Angaben.</p>'};
+  const p=s.used/(s.limit_mb*1048576);
+  return {html:`<div class="card narrow" style="margin:0"><h3>🗄 Speicher</h3>${usage(s.used,s.limit_mb)}
+      ${p>=.8?`<div class="notice">${p>=1?'Der Speicher ist voll – neue Bilder und Dokumente gehen nicht mehr, alles andere schon.':'Der Speicher wird knapp.'}
+        Alte Termine oder Beiträge mit vielen Bildern löschen und den Papierkorb leeren – oder beim Betreiber mehr Platz anfragen.</div>`:''}
+      <p class="muted small">Zählt Bilder, Dokumente, Logo und Hintergrundbild.</p>
+      <button type="button" class="sec" id="stmsg">✉️ Mehr Speicher anfragen</button>
+      <h3 style="margin-top:18px">🗑 Papierkorb</h3>
+      <p class="small">${s.trash_n?`${s.trash_n} ${s.trash_n===1?'Datei':'Dateien'}, ${mb(s.trash)}`:'Leer.'}</p>
+      <p class="muted small">Dateien aus gelöschten Terminen und Beiträgen, alte Logos. Sie zählen noch mit und werden nach 30 Tagen gelöscht,
+        sobald jemand die Verwaltung öffnet. Bis dahin sind sie nach dem Einspielen eines Backups wieder da, danach nicht mehr.</p>
+      ${s.trash_n?'<button type="button" class="danger" id="stclean">Papierkorb jetzt leeren</button>':''}</div>`,
+  init(){
+    $('#stmsg').onclick=()=>opMsgDialog();
+    $('#stclean')?.addEventListener('click',async ev=>{const b=ev.target;
+      if(!await yes(`${s.trash_n} Dateien (${mb(s.trash)}) endgültig löschen? Auch ein Backup bringt sie nicht zurück.`,'Löschen'))return;
+      b.disabled=true; const err=await cleanStorage(true); if(err){b.disabled=false;return showErr(err)} render()})}};
 }
 function tabTypes(){
   return {html:`<div class="card"><div class="row between"><p class="muted small" style="margin:0">Arten für Termine, z. B. Umzug, Probe, Fest.</p><button data-new="type">+ Neue Art</button></div>
