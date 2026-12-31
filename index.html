@@ -2021,13 +2021,14 @@ function tabSettings(){
       und zuordenbar: wer in mehreren Clubs ist, muss den richtigen erkennen.</p>
     <label>Name<input name="name" required maxlength="40" value="${esc(brand.name)}"></label>${rs('name')}
     <label>Logo (PNG/JPG/SVG, max. 400 KB)<input type="file" name="logo" accept="image/*"></label>${rs('logo')}
-    <p class="muted small" style="margin:6px 0 0">Name und Logo sind auch Name und Symbol der App auf dem Handy (aus dem Logo
-      entsteht ein quadratisches Symbol). Schon installierte Apps: Android übernimmt es nach einiger Zeit, teils erst nach
-      Bestätigung im App-Menü; auf dem iPhone die App entfernen und neu zum Home-Bildschirm hinzufügen.</p>
+    <p class="muted small" style="margin:6px 0 0">💡 Am besten quadratisch, ab 200 × 200 Pixel und ohne kleine Schrift – es wird
+      nur klein angezeigt. Auf dem Home-Bildschirm heißt die App immer ClubFunk, mit dem ClubFunk-Symbol.</p>
     ${brand.logo_url?`<div class="row" style="margin-top:10px"><img src="${esc(brand.logo_url)}" alt="" style="max-height:60px;border-radius:8px">
       <label class="check"><input type="checkbox" name="logo_rm"> Logo entfernen</label></div>`:''}
     <label>Hintergrundbild (optional, max. 1,5 MB)<input type="file" name="bg" accept="image/*"></label>${rs('bg')}
-    <p class="muted small" style="margin:6px 0 0">Liegt hinter einem Schleier, damit Texte lesbar bleiben. Wirkt mit jeder Vorlage.</p>
+    <p class="muted small" style="margin:6px 0 0">💡 Am besten ein quadratisches Logo mit einfarbigem Rand, ab 1500 × 1500 Pixel (PNG oder JPG).
+      Es ist auf jedem Display ganz zu sehen, der Rest wird in der Randfarbe gefüllt. Weniger geeignet: Querformat-Fotos (am Handy
+      nur ein Streifen) und dunkle Motive ohne Hintergrund (im Dunkelmodus kaum zu sehen).</p>
     ${brand.bg_url?`<div class="row" style="margin-top:10px"><img src="${esc(brand.bg_url)}" alt="" style="max-height:70px;border-radius:8px">
       <label class="check"><input type="checkbox" name="bg_rm"> Hintergrundbild entfernen</label></div>`:''}
     <fieldset><legend>Erscheinungsbild (für alle)</legend>
