@@ -101,8 +101,11 @@
 body{margin:0;font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--fg);
   -webkit-font-smoothing:antialiased;min-height:100vh}
 body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
-  background:var(--bgveil,none),var(--page),var(--bgimg,none);
-  background-size:cover;background-position:center;background-repeat:no-repeat}
+  background:var(--bgveil,none),var(--page)}
+/* Hintergrundbild ganz und passend zum Display; dahinter seine linke obere Ecke stark vergrößert,
+   also die Randfarbe – so sieht man bei Logos keinen Kasten */
+html::before,html::after{content:"";position:fixed;inset:0;z-index:-2;pointer-events:none;background:var(--bgimg,none) center/contain no-repeat}
+html::before{z-index:-3;background-size:3000%;background-position:0 0}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 
 header{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--card) 86%,transparent);
