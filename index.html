@@ -193,6 +193,7 @@ fieldset{border:0;padding:0;margin:14px 0 0;min-width:0}legend{font-size:13px;fo
 .notice{padding:11px 13px;border-radius:var(--r-sm);background:color-mix(in srgb,var(--warn) 14%,transparent);color:var(--warn);font-size:14px;margin-top:10px}
 .item{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 0;border-bottom:1px solid var(--line)}.item:last-child{border:0}
 .dot{display:inline-block;width:12px;height:12px;border-radius:50%;background:var(--c);margin-right:8px;vertical-align:middle}
+#stbar{display:block;min-height:62px;max-width:420px;margin:0 0 12px;font-size:14px;color:inherit;text-decoration:none}
 .subnav{display:flex;gap:4px;flex-wrap:wrap;margin-bottom:16px}
 details.menu{position:relative}
 details.menu summary{list-style:none;cursor:pointer;padding:2px 10px;border-radius:10px;font-size:22px;line-height:1.2;color:var(--muted)}
@@ -797,7 +798,7 @@ async function viewNoClub(){
 // ---------- Zwei-Faktor-Anmeldung ----------
 // Supabase prüft den Code; die DB-Regeln sehen die erreichte Stufe im Token (aal1 / aal2).
 const factors=async()=>((await sb.auth.mfa.listFactors()).data?.totp||[]).filter(f=>f.status==='verified');
-const NEED_DB=46;   // bei jeder neuen Migration hier UND in der Migration hochzählen
+const NEED_DB=47;   // bei jeder neuen Migration hier UND in der Migration hochzählen
 let dbState={v:null,ok:true,missing:[]};
 async function checkDb(){
   // db_check() legt pruefen.sql an und nennt jede fehlende Datei einzeln – genauer als die Versionsnummer,
@@ -1177,7 +1178,7 @@ function viewEvent(id,forUser=me.id){
   let p=parts[forUser]||{status:'',ride:'self',seats:3,with:'',note:''};
   if(myRes&&p.status!=='ja')p={...p,ride:'need',with:myRes.driver_id};   // reservierter Platz ist vorbelegt
   // Plätze vergibt der Organisator: nach dem Schluss noch absagen, mit Platz auch die Anreise ändern (check_part)
-  const got=!!e.levels&&p.status==='ja', cancel=!!e.levels&&closed(e)&&!mgr&&p.status==='gemeldet';
+  const got=!!e.levels&&p.status==='ja', cancel=!!e.levels&&closed(e)&&!mgr&&['gemeldet','vielleicht'].includes(p.status);
   const locked=closed(e)&&!mgr&&!got;
   const noYes=!e.levels&&full(e)&&p.status!=='ja'&&!mgr;   // wer schon zugesagt hat, bleibt drin
   const maybe=feat('maybe')||p.status==='vielleicht'?{vielleicht:'❔ Vielleicht'}:{};
@@ -1198,18 +1199,18 @@ function viewEvent(id,forUser=me.id){
       const st=x?esc(statText(e,x)):allVisible?'<span class="warn">⏳ offen</span>':'<span class="muted">–</span>';
       return `<li><b>${esc(u.name)}</b>${u.id===me.id?' <span class="muted">(du)</span>':''} <span class="small">· ${st}</span></li>`}).join('')}</ul></div>`:'';
   const wish=x=>!t.rides?'':x.ride==='drive'?` · 🚗 kann fahren (${x.seats} Plätze)`:x.ride==='need'?' · 🙋 braucht Mitfahrt':'';
-  const byRank=(a,b)=>(parts[a.id].level||0)-(parts[b.id].level||0)||parts[a.id].at.localeCompare(parts[b.id].at);
+  const byRank=(a,b)=>(parts[a.id].level||9)-(parts[b.id].level||9)||parts[a.id].at.localeCompare(parts[b.id].at);
   const waitUl=e.levels&&!org&&can('view.yes')?lv(e).map((l,i)=>{const us=db.users.filter(u=>parts[u.id]?.status==='gemeldet'&&parts[u.id].level===i+1).sort(byRank);
     return us.length?`<h4>${closed(e)?'⏳ Warteliste':'📝 Gemeldet'}: ${esc(l)} <span class="muted">(${us.length})</span></h4><ul class="people">${us.map(u=>
       `<li><b>${esc(u.name)}</b><span class="muted small">${wish(parts[u.id])}</span></li>`).join('')}</ul>`:''}).join(''):'';
   // Auswahl: Stufe, dann Zeitpunkt der Meldung; gespeichert werden nur die Änderungen (event_pick)
-  const pool=org?db.users.filter(u=>['ja','gemeldet'].includes(parts[u.id]?.status)).sort(byRank):[];
+  const pool=org?db.users.filter(u=>['ja','gemeldet','vielleicht'].includes(parts[u.id]?.status)).sort(byRank):[];
   const pickBlock=org?`<form id="pick" class="card"><h3>🎟 Plätze vergeben <span class="muted" id="pickn"></span></h3>
     <p class="muted small" style="margin:0 0 6px">${closed(e)?'Angehakt = hat einen Platz. Neu Bestätigte bekommen Bescheid, die übrigen bleiben auf der Warteliste.'
-      :'Auswählen kannst du nach dem Anmeldeschluss.'} Reihenfolge: ${e.levels.length?'Stufe, dann ':''}Zeitpunkt der Meldung.</p>
+      :'Auswählen kannst du nach dem Anmeldeschluss.'} Reihenfolge: ${e.levels.length?'Stufe, dann ':''}Zeitpunkt der Meldung${e.levels.length?'':', „Vielleicht“ am Ende – auswählbar, solange Platz ist'}.</p>
     <ul class="people">${pool.map(u=>{const x=parts[u.id];
       return `<li><label class="check">${closed(e)?`<input type="checkbox" name="pick" value="${esc(u.id)}" ${x.status==='ja'?'checked':''}>`:''}
-        <span><b>${esc(u.name)}</b> ${e.levels.length||!x.level?`<span class="chip">${esc(x.level?levelText(e,x):'eingetragen')}</span>`:''}
+        <span><b>${esc(u.name)}</b> ${e.levels.length||!x.level?`<span class="chip">${esc(x.level?levelText(e,x):x.status==='vielleicht'?STATUS.vielleicht:'eingetragen')}</span>`:''}
         <span class="muted small">${x.at?esc(fmtDT(x.at)):''}${wish(x)}${x.note?` · „${esc(x.note)}“`:''}</span></span></label></li>`}).join('')
       ||'<li class="muted">Noch keine Meldungen.</li>'}</ul>
     ${closed(e)&&pool.length?'<div style="margin-top:12px"><button>Auswahl speichern</button></div>':''}<p class="err" id="pickerr"></p></form>`:'';
@@ -1243,7 +1244,7 @@ function viewEvent(id,forUser=me.id){
     ${cancel?`<div class="notice">${esc(statText(e,p))} – der Organisator vergibt die Plätze – du bekommst Bescheid, wenn du einen hast.
       <button type="button" class="sec small" id="giveup">Absagen</button></div>`
       :locked?'<div class="notice">🔒 Anmeldeschluss vorbei – Änderungen nur noch über einen Organisator.</div>':''}
-    ${e.levels&&!closed(e)&&!got?'<div class="notice">🎟 Die Plätze vergibt der Organisator nach dem Anmeldeschluss. '+(e.levels.length?'Sag, wie wichtig es dir ist.':'„Dabei“ ist erst eine Meldung.')+'</div>':''}
+    ${e.levels&&!closed(e)&&!got?'<div class="notice">🎟 Die Plätze vergibt der Organisator nach dem Anmeldeschluss. '+(e.levels.length?'Sag, wie wichtig es dir ist.':'„Dabei“ ist erst eine Meldung'+(maybe.vielleicht?', „Vielleicht“ kommt dran, wenn noch Platz ist.':'.'))+'</div>':''}
     ${noYes?'<div class="notice">🔒 Ausgebucht – keine weiteren Zusagen möglich.</div>':''}
     ${myRes?`<div class="notice">🎟 ${esc(userById(myRes.driver_id)?.name||'Jemand')} hat ${forUser===me.id?'dir':'hier'} einen Platz im Auto reserviert${
       p.status==='ja'?'':' – mit „Dabei" fährst du mit'}. ${forUser===me.id||mgr?'<button type="button" class="sec small" id="resno">Ablehnen</button>':''}</div>`:''}
@@ -1282,7 +1283,7 @@ function viewEvent(id,forUser=me.id){
   const pk=$('#pick');
   if(pk){const boxes=()=>[...pk.querySelectorAll('[name=pick]')];
     const cnt=()=>{const n=boxes().filter(c=>c.checked).length, max=e.max_parts;
-      $('#pickn').textContent=closed(e)?`(${n} von ${max?max+' Plätzen':pool.length})`:`(${pool.length} gemeldet${max?`, ${max} Plätze`:''})`;
+      $('#pickn').textContent=closed(e)?`(${n} von ${max?max+' Plätzen':pool.length})`:`(${pool.filter(u=>parts[u.id].status!=='vielleicht').length} gemeldet${max?`, ${max} Plätze`:''})`;
       boxes().forEach(c=>c.disabled=!!max&&n>=max&&!c.checked)};   // voll: erst jemanden abwählen (verbindlich: check_limit)
     cnt(); pk.onchange=cnt;
     pk.onsubmit=async ev=>{ev.preventDefault();
@@ -2168,9 +2169,11 @@ async function viewAdmin(tab){
     ['storage','Speicher',can('users.manage')&&brand.dbv>=45],['log','Log',can('log.view')],['backup','Backup',allRights()]].filter(x=>x[2]);
   if(!TABS.some(x=>x[0]===tab))tab=TABS[0][0];
   const body=await {users:tabUsers,roles:tabRoles,groups:tabGroups,types:tabTypes,settings:tabSettings,storage:tabStorage,log:tabLog,backup:()=>tabBackup(true)}[tab]();
-  app.innerHTML=`<div class="head"><h2>Verwaltung</h2></div><nav class="subnav">${TABS.map(([k,l])=>`<a href="#admin/${k}" class="${k===tab?'on':''}">${l}</a>`).join('')}</nav>
+  app.innerHTML=`<div class="head"><h2>Verwaltung</h2></div>${tab!=='storage'&&TABS.some(x=>x[0]==='storage')?'<a href="#admin/storage" id="stbar" title="Zum Reiter Speicher"></a>':''}<nav class="subnav">${TABS.map(([k,l])=>`<a href="#admin/${k}" class="${k===tab?'on':''}">${l}</a>`).join('')}</nav>
     <p class="err" id="err"></p>${body.html}`;
   body.init?.();
+  const sb_=$('#stbar');   // lädt nach, damit die Verwaltung nicht darauf wartet
+  if(sb_)sb.rpc('club_storage',{c:club}).then(({data})=>{const s=data?.[0];if(s)sb_.innerHTML='🗄 Speicher'+usage(s.used,s.limit_mb)});
   app.onclick=async ev=>{  // ⋮-Menüs
     const b=ev.target.closest('button[data-edit],button[data-del],button[data-new]');if(!b)return;
     const kind=b.dataset.edit||b.dataset.del||b.dataset.new, id=b.dataset.id;
