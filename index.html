@@ -102,7 +102,7 @@ body{margin:0;font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Ro
   -webkit-font-smoothing:antialiased;min-height:100vh}
 body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
   background:var(--bgveil,none),var(--page),var(--bgimg,none);
-  background-size:auto,auto,cover;background-position:center;background-repeat:no-repeat}
+  background-size:cover;background-position:center;background-repeat:no-repeat}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 
 header{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--card) 86%,transparent);
@@ -486,7 +486,7 @@ const postArchived=p=>!!p.archived_at||(brand.archive_posts_days>0&&p.created_at
 const optText=o=>o.at?fmtDT(o.at):o.label;
 
 // eigenes Aussehen je Club (Schlüssel 'myTheme:<club>'); fehlt es, gilt das frühere geräteweite (bis v41)
-const myDesign=k=>store(k+':'+club)??store(k);
+const myDesign=k=>me&&club?store(k+':'+club)??store(k):null;   // Login, Club-Auswahl, Betreiber: ClubFunk
 function applyBrand(){
   document.title=brand.name;
   const myT=myDesign('myTheme'), myA=myDesign('myAccent');
@@ -497,8 +497,10 @@ function applyBrand(){
   const bg=httpsUrl(brand.bg_url);
   d.style.setProperty('--bgimg',bg?`url("${bg}")`:'none');
   d.style.setProperty('--bgveil',bg?'linear-gradient(color-mix(in srgb,var(--bg) 62%,transparent),color-mix(in srgb,var(--bg) 62%,transparent))':'none');
-  store('theme',THEMES[brand.theme]?brand.theme:'glass'); store('accent',brand.accent||'#4f46e5');
-  store('accentFg',fg); store('bg',bg||'');
+  // fürs nächste Laden (<head>) – bei mehreren Clubs kommt zuerst die Auswahl, also nichts vom Club merken
+  const one=myClubs.length===1;
+  store('theme',one&&THEMES[brand.theme]?brand.theme:'glass'); store('accent',one&&brand.accent||'#4f46e5');
+  store('accentFg',one?fg:fgFor('#4f46e5')); store('bg',one&&bg||'');
   // Auf dem Home-Bildschirm heißt die App immer ClubFunk (manifest.json + <head>) – ein Symbol für alle Clubs (v43)
   let tc=document.querySelector('meta[name=theme-color]');
   if(!tc){tc=document.createElement('meta');tc.name='theme-color';document.head.append(tc)}
@@ -514,7 +516,8 @@ async function loadBrand(){
   applyBrand();
 }
 // Login, Club-Auswahl, „kein Club": immer ClubFunk, nie das Aussehen des zuletzt besuchten Clubs
-function neutralBrand(){if(brand.club_id||brand.name!==BRAND_DEF.name){brand={...BRAND_DEF,dbv:brand.dbv};applyBrand()}}
+// Immer anwenden: beim Start hat der <head> das gemerkte Aussehen schon gesetzt, auch wenn brand noch ClubFunk ist
+function neutralBrand(){brand={...BRAND_DEF,dbv:brand.dbv};applyBrand()}
 function drawNav(){
   const tab=(h,l)=>`<a href="#${h}" class="${curView===h?'on':''}">${l}</a>`, u=unread();
   const neu=can('ideas.manage')?db.ideas.filter(i=>i.status==='neu').length:0;
